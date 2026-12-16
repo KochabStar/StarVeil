@@ -1,0 +1,28 @@
+{
+  "api": "9",
+  "name": "海岸放映室 API",
+  "version": "1.0",
+  "baseURL": "https://media.example.org/",
+  "searchMode": "api",
+  "chapterMode": "api",
+  "searchApiConfig": {
+    "request": {
+      "method": "GET",
+      "url": "https://media.example.org/api/search",
+      "query": {"q": "@keyword", "page": 1}
+    },
+    "listPath": "$.data.items[*]",
+    "namePath": "$.title",
+    "sourcePath": "$.id",
+    "bangumiPath": "$.bangumi"
+  },
+  "chapterApiConfig": {
+    "request": {"method": "GET", "url": "https://media.example.org/api/shows/@source"},
+    "format": "nested",
+    "roadsPath": "$.lines[*]",
+    "roadNamePath": "$.name",
+    "episodesPath": "$.episodes[*]",
+    "episodeNamePath": "$.name",
+    "episodeUrlPath": "$.url"
+  }
+}

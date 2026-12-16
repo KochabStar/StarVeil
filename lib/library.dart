@@ -1,0 +1,814 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'downloads.dart';
+import 'playback_options.dart';
+import 'rule_debug.dart';
+
+import 'package:flutter/foundation.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'backup.dart';
+import 'backup_store.dart';
+import 'bangumi.dart';
+import 'catalog.dart';
+import 'danmaku.dart';
+import 'follow.dart';
+
+class Watch {
+  Watch(this.item, this.line, this.position, this.duration, this.done);
+  final String item;
+  final Binding line;
+  final Duration position, duration;
+  final bool done;
+  Json get json => {
+    'item': item,
+    'line': line.snapshot,
+    'position': position.inMilliseconds,
+    'duration': duration.inMilliseconds,
+    'done': done,
+  };
+  factory Watch.fromJson(Json data) => Watch(
+    data['item'],
+    Binding(data['line']),
+    Duration(milliseconds: data['position']),
+    Duration(milliseconds: data['duration']),
+    data['done'],
+  );
+}
+
+class Library extends ChangeNotifier {
+  Library(
+    this.db, {
+    PublicRequest? bangumiRequest,
+    this._accountRequest,
+    Directory? downloadDir,
+    bool allowLoopback = false,
+  }) : bangumi = Bangumi(db, request: bangumiRequest) {
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS library (category TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(category,id))',
+    );
+    _loadRecords();
+    downloads = DownloadQueue(
+      db,
+      downloadDir,
+      _resolveDownload,
+      allowLoopback: allowLoopback,
+    );
+    downloads.addListener(_downloadChanged);
+    _copyCount = downloads.copies.length;
+    _observeEpisodes(active);
+    _refreshSchedule();
+  }
+
+  late final backupStore = BackupStore(db, _reloadAfterRestore);
+
+  void _reloadAfterRestore() {
+    favorites.clear();
+    follows.clear();
+    history.clear();
+    preferred.clear();
+    playbackOptions.clear();
+    commentMatches.clear();
+    commentStyle = CommentStyle();
+    links.clear();
+    seriesLinks.clear();
+    subscriptions.clear();
+    repositories.clear();
+    _loadRecords(restored: true);
+    remote.removeWhere((_, b) => !hasValidSeriesLink(b));
+    _refreshSchedule();
+    notifyListeners();
+  }
+
+  void _loadRecords({bool restored = false}) {
+    for (final row in db.select(
+      "SELECT * FROM library WHERE category!='restorePoint' ORDER BY rowid",
+    )) {
+      if (restored && !backupCategories.containsKey(row['category'])) continue;
+      final id = row['id'] as String;
+      final value = jsonDecode(row['data']);
+      switch (row['category']) {
+        case 'video':
+          videos[id] = Binding.local(id, value);
+        case 'playbackOptions':
+          playbackOptions[id] = PlaybackOptions.fromJson(value);
+        case 'danmakuStyle':
+          commentStyle = CommentStyle.fromJson(value);
+        case 'danmakuMatch':
+          commentMatches[id] = EpisodeMatch(
+            value['id'],
+            value['series'],
+            value['episode'],
+          );
+        case 'source':
+          sources[id] = Source.parse(row['data']);
+        case 'seriesLink':
+          seriesLinks[id] = value;
+        case 'subscription':
+          subscriptions[id] = Uri.parse(value);
+        case 'repository':
+          repositories.add(Uri.parse(value));
+        case 'backup':
+          backups[id] = value;
+        case 'off':
+          disabled.add(id);
+        case 'favorite':
+          favorites[id] = Binding(value);
+        case 'follow':
+          follows[id] = Follow.fromJson(value);
+        case 'watch':
+          history[id] = Watch.fromJson(value);
+        case 'link':
+          links[id] = value;
+        case 'preference':
+          preferred[id] = value;
+      }
+    }
+  }
+
+  int _copyCount = 0;
+  late final DownloadQueue downloads;
+  final playbackOptions = <String, PlaybackOptions>{};
+  void setPlaybackOptions(String group, PlaybackOptions options) {
+    if (private) return;
+    playbackOptions[group] = options;
+    _write('playbackOptions', group, options.data);
+  }
+
+  void _downloadChanged() {
+    final count = downloads.copies.length;
+    if (count == _copyCount) return;
+    _copyCount = count;
+    _observeEpisodes(downloads.copies);
+    notifyListeners();
+  }
+
+  Future<String> address(Binding b) async {
+    if (b.local || b.offline) return Uri.file(b.url).toString();
+    if (disabled.contains(b.source)) throw const FormatException('来源已停用');
+    final rule = sources[b.source]?.rule;
+    return rule == null ? b.url : await rule.resolve(b, readRuleUrl);
+  }
+
+  Future<Binding> _resolveDownload(Binding ref) async {
+    Binding? find() =>
+        active.where((b) => !b.offline && b.key == ref.key).firstOrNull;
+    var current = find();
+    if (current == null && await refresh(ref)) {
+      current = find();
+    }
+    if (current == null) throw const FormatException('请启用来源并刷新分集后重试');
+    final url = await address(current);
+    return Binding({...current.data, 'url': url});
+  }
+
+  final Database db;
+  final Bangumi bangumi;
+  final AccountRequest? _accountRequest;
+  BangumiAccount? _account;
+  BangumiAccount? get account => _account;
+  int _login = 0;
+
+  Future<void> connectBangumi(String token) async {
+    if (private || _closed) throw const FormatException('当前无法连接账号');
+    final ticket = ++_login;
+    final next = await BangumiAccount.connect(token, request: _accountRequest);
+    if (_closed || private || ticket != _login) {
+      next.close();
+      return;
+    }
+    _account?.close();
+    _account = next;
+    notifyListeners();
+  }
+
+  void disconnectBangumi() {
+    _login++;
+    _account?.close();
+    _account = null;
+    notifyListeners();
+  }
+
+  DandanClient? dandan;
+  CommentStyle commentStyle = CommentStyle();
+  final commentMatches = <String, EpisodeMatch>{};
+
+  void saveCommentStyle(CommentStyle style) {
+    if (private) return;
+    _write('danmakuStyle', 'default', style.data);
+    commentStyle = style;
+  }
+
+  void matchComments(String item, EpisodeMatch? match) {
+    if (private) return;
+    _write(
+      'danmakuMatch',
+      item,
+      match == null
+          ? null
+          : {'id': match.id, 'series': match.series, 'episode': match.episode},
+    );
+    if (match == null) {
+      commentMatches.remove(item);
+    } else {
+      commentMatches[item] = match;
+    }
+  }
+
+  final sources = <String, Source>{};
+  final disabled = <String>{};
+  final seriesLinks = <String, Json>{};
+  final subscriptions = <String, Uri>{};
+  final repositories = <Uri>{};
+  final backups = <String, Json>{};
+  final checks = <String, String>{};
+  final health = <String, SourceHealth>{};
+  final _checkTickets = <String, Object>{};
+  bool _closed = false;
+  final remote = <String, Binding>{};
+  final favorites = <String, Binding>{};
+  final follows = <String, Follow>{};
+  final history = <String, Watch>{};
+  final links = <String, String>{};
+  final preferred = <String, String>{};
+  bool private = false;
+  void _write(String category, String id, Object? value) {
+    if (value == null) {
+      db.execute('DELETE FROM library WHERE category=? AND id=?', [
+        category,
+        id,
+      ]);
+    } else {
+      db.execute('INSERT OR REPLACE INTO library VALUES(?,?,?)', [
+        category,
+        id,
+        jsonEncode(value),
+      ]);
+    }
+  }
+
+  final videos = <String, Binding>{};
+
+  void addVideos(Iterable<Binding> files) {
+    final added = {
+      for (final b in files)
+        if (b.local && !videos.containsKey(b.url)) b.url: b,
+    };
+    if (added.isEmpty) return;
+    db.execute('BEGIN');
+    try {
+      for (final b in added.values) {
+        _write('video', b.url, b.title);
+      }
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+    videos.addAll(added);
+    notifyListeners();
+  }
+
+  void removeVideo(String path) {
+    _write('video', path, null);
+    videos.remove(path);
+    notifyListeners();
+  }
+
+  void privacy(bool value) {
+    _checkTickets.clear();
+    private = value;
+    if (value) {
+      disconnectBangumi();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void rememberRepository(Uri uri) {
+    _write('repository', uri.toString(), uri.toString());
+    repositories.add(uri);
+    notifyListeners();
+  }
+
+  void install(Source source, {Uri? subscription}) {
+    final id = source.id;
+    final old = sources[id];
+    final previous = old == null
+        ? null
+        : <String, dynamic>{
+            'source': old.data,
+            'url': subscriptions[id]?.toString(),
+          };
+    db.execute('BEGIN');
+    try {
+      if (previous != null) _write('backup', id, previous);
+      _write('source', id, source.data);
+      _write('subscription', id, subscription?.toString());
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+    if (previous != null) backups[id] = previous;
+    if (subscription == null) {
+      subscriptions.remove(id);
+    } else {
+      subscriptions[id] = subscription;
+    }
+    remote.removeWhere((_, line) => line.source == id);
+    checks.remove(id);
+    _checkTickets.remove(id);
+    health.remove(id);
+    sources[id] = source;
+    if (current(source)) _observeEpisodes(source.items);
+    notifyListeners();
+  }
+
+  void rollback(String id) {
+    final old = backups[id]!;
+    install(
+      Source.parse(jsonEncode(old['source'])),
+      subscription: old['url'] == null ? null : Uri.parse(old['url']),
+    );
+  }
+
+  bool current(Source s) =>
+      !_closed && !disabled.contains(s.id) && sources[s.id] == s;
+
+  RuleDebugger checkSource(
+    Source source, {
+    ReadUrl read = readRuleUrl,
+    MediaHead? head,
+  }) {
+    final ticket = Object();
+    if (current(source)) _checkTickets[source.id] = ticket;
+    bool valid() => current(source) && _checkTickets[source.id] == ticket;
+    return RuleDebugger.online(
+      source,
+      allowed: valid,
+      read: read,
+      head: head,
+      record: (result, elapsed) {
+        if (!valid() || private) return;
+        (health[source.id] ??= SourceHealth()).record(result, elapsed);
+        notifyListeners();
+      },
+    );
+  }
+
+  Future<List<Binding>> searchSource(
+    Source s,
+    String query, {
+    ReadUrl read = readRuleUrl,
+  }) async {
+    if (!current(s)) return [];
+    final time = Stopwatch()..start();
+    try {
+      final hits = await s.lookup(query, read: read);
+      if (!current(s)) return [];
+      checks[s.id] = '搜索成功 · ${time.elapsedMilliseconds} ms';
+      return hits.map((hit) {
+        final link = seriesLinks[hit.key];
+        if (hit.entry &&
+            !hit.work.startsWith('bgm:') &&
+            link != null &&
+            link['origin'] == s.rule?.base.origin) {
+          return Binding({
+            ...hit.data,
+            'work': link['work'],
+            'manualKey': hit.key,
+          });
+        }
+        return hit;
+      }).toList();
+    } catch (_) {
+      if (current(s)) checks[s.id] = '上次搜索失败';
+      rethrow;
+    }
+  }
+
+  void enable(String id, bool value) {
+    _write('off', id, value ? null : true);
+    _checkTickets.remove(id);
+    if (value) {
+      disabled.remove(id);
+      _observeEpisodes(sources[id]?.items ?? const []);
+      if (!private) {
+        _observeEpisodes(remote.values.where((b) => b.source == id));
+      }
+    } else {
+      disabled.add(id);
+    }
+    notifyListeners();
+  }
+
+  void favorite(Binding b) {
+    final remove = favorites.containsKey(b.work);
+    _write('favorite', b.work, remove ? null : b.snapshot);
+    if (remove) {
+      favorites.remove(b.work);
+    } else {
+      favorites[b.work] = b;
+    }
+    notifyListeners();
+  }
+
+  void _saveFollow(Follow follow) {
+    final id = follow.id;
+    _write('follow', id, follow.json);
+    follows[id] = follow;
+  }
+
+  Follow _newFollow(Binding work) {
+    final initial = episodes(work)
+        .where((e) => e.info.kind == 'regular' && e.lines.isNotEmpty);
+    return Follow(Binding(work.snapshot))
+        .discover(initial.map((e) => e.id), baseline: true);
+  }
+
+  void setFollowing(Binding work, bool value) {
+    if (work.local || follows.containsKey(work.work) == value) return;
+    if (value) {
+      _saveFollow(_newFollow(work));
+    } else {
+      _write('follow', work.work, null);
+      follows.remove(work.work);
+    }
+    if (work.work.startsWith('bgm:')) _refreshSchedule();
+    notifyListeners();
+  }
+
+  void setNotifications(String work, bool value) {
+    final follow = follows[work];
+    if (follow == null || follow.notify == value) return;
+    _saveFollow(follow.clearUpdates(notify: value));
+    notifyListeners();
+  }
+
+  // 从账号导入只补充缺失记录，已有续播秒数、已看状态及提醒设置始终保留。
+  void importBangumi(
+    BangumiAccount account,
+    Binding ref, {
+    required bool favorite,
+    required bool follow,
+    required Iterable<Binding> watched,
+  }) {
+    if (_closed ||
+        private ||
+        account != _account ||
+        !ref.work.startsWith('bgm:')) {
+      throw const FormatException('账号已变更，请重新预览');
+    }
+    final addFavorite = favorite && !favorites.containsKey(ref.work);
+    final addedFollow = follow && !follows.containsKey(ref.work)
+        ? _newFollow(ref)
+        : null;
+    final additions = {
+      for (final b in watched)
+        if (b.work == ref.work &&
+            b.kind == 'regular' &&
+            !history.containsKey(b.item))
+          b.item: Watch(b.item, b, Duration.zero, Duration.zero, true),
+    };
+    db.execute('BEGIN');
+    try {
+      if (addFavorite) _write('favorite', ref.work, ref.snapshot);
+      if (addedFollow != null) _write('follow', ref.work, addedFollow.json);
+      for (final w in additions.values) {
+        _write('watch', w.item, w.json);
+      }
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+    if (addFavorite) favorites[ref.work] = ref;
+    if (addedFollow != null) {
+      follows[ref.work] = addedFollow;
+      _refreshSchedule();
+    }
+    history.addAll(additions);
+    notifyListeners();
+  }
+
+  void markUpdatesRead(String work) {
+    final follow = follows[work];
+    if (follow == null || follow.unread.isEmpty) return;
+    _saveFollow(follow.clearUpdates());
+    notifyListeners();
+  }
+
+  void _observeEpisodes(Iterable<Binding> lines) {
+    if (follows.isEmpty) return;
+    final items = <String, Set<String>>{};
+    for (final b in lines) {
+      if (b.kind != 'regular' || !follows.containsKey(b.work)) continue;
+      (items[b.work] ??= {}).add(b.item);
+    }
+    for (final entry in items.entries) {
+      final follow = follows[entry.key]!;
+      final updated = follow.discover(entry.value);
+      if (updated != follow) _saveFollow(updated);
+    }
+  }
+
+  // 一次遍历已启用的目录和离线副本，同一集的多条线路只计一次。
+  List<FollowStatus> get followStatuses {
+    if (follows.isEmpty) return [];
+    final byWork = <String, Map<String, Binding>>{};
+    for (final b in active) {
+      if (!follows.containsKey(b.work)) continue;
+      final info = b.pending ? history[links[b.key]]?.line : b;
+      if (info == null || info.kind != 'regular' || info.work != b.work) {
+        continue;
+      }
+      (byWork[b.work] ??= {})[info.item] = info;
+    }
+    return follows.entries.map((entry) {
+      final items = byWork[entry.key] ?? const <String, Binding>{};
+      final updates = <Binding>[];
+      int unwatched = 0, inProgress = 0;
+      for (final item in items.entries) {
+        final watch = history[item.key];
+        if (watch == null) {
+          unwatched++;
+          if (entry.value.unread.contains(item.key)) updates.add(item.value);
+        } else if (!watch.done) {
+          inProgress++;
+        }
+      }
+      return FollowStatus(
+        follow: entry.value,
+        today: _airing?.contains(entry.key) ?? false,
+        available: items.length,
+        unwatched: unwatched,
+        inProgress: inProgress,
+        updates: updates,
+      );
+    }).toList();
+  }
+
+  Timer? _scheduleTimer;
+  Set<String>? _airing;
+  bool get hasSchedule => _airing != null;
+
+  void _refreshSchedule() {
+    _scheduleTimer?.cancel();
+    _airing = null;
+    if (!follows.keys.any((id) => id.startsWith('bgm:'))) return;
+    final now = DateTime.now();
+    final schedule = bangumi.scheduleAt(now);
+    if (schedule == null) return;
+    _airing = schedule.works;
+    _scheduleTimer = Timer(schedule.until.difference(now), () {
+      _refreshSchedule();
+      notifyListeners();
+    });
+  }
+
+  Future<BrowseResult<Map<int, List<Subject>>>> loadCalendar({
+    bool refresh = false,
+  }) async {
+    final result = await bangumi.calendar(refresh: refresh, persist: !private);
+    if (!_closed && follows.isNotEmpty) {
+      _refreshSchedule();
+      notifyListeners();
+    }
+    return result;
+  }
+
+  void cacheResults(List<Binding> results) {
+    if (results.isEmpty) return;
+    for (final b in results) {
+      remote[b.key] = b;
+    }
+    if (!private) _observeEpisodes(results);
+    notifyListeners();
+  }
+
+  // 只有一次完整、有效的查询才能替换这一来源的分集，失败时保留旧结果。
+  void _replaceEpisodes(Source source, Binding ref, List<Binding> matches) {
+    remote.removeWhere((_, b) => b.source == source.id && b.work == ref.work);
+    cacheResults(matches);
+  }
+
+  void bind(Binding unknown, Binding? target) {
+    if (!unknown.pending ||
+        target != null && (target.work != unknown.work || target.pending)) {
+      throw ArgumentError('只能关联同一作品的已确认分集');
+    }
+    _write('link', unknown.key, target?.item);
+    if (target == null) {
+      links.remove(unknown.key);
+    } else {
+      links[unknown.key] = target.item;
+    }
+    notifyListeners();
+  }
+
+  void record(Watch watch, {bool remember = false}) {
+    if (private || watch.position <= Duration.zero && !watch.done) return;
+    _write('watch', watch.item, watch.json);
+    history.remove(watch.item);
+    history[watch.item] = watch;
+    if (remember) {
+      final group = watch.line.group;
+      _write('preference', group, watch.line.source);
+      preferred[group] = watch.line.source;
+    }
+    notifyListeners();
+  }
+
+  Iterable<Source> get searchable =>
+      sources.values.where((s) => s.search != null && !disabled.contains(s.id));
+
+  // 没有 Bangumi ID 的搜索结果保留为候选，只有手动确认后才参与选集。
+  Future<bool> linkSeries(
+    Binding ref,
+    Binding entry, {
+    ReadUrl read = readRuleUrl,
+  }) async {
+    final source = sources[entry.source];
+    if (source == null ||
+        !current(source) ||
+        !entry.entry ||
+        entry.work.startsWith('bgm:') ||
+        !ref.work.startsWith('bgm:')) {
+      return false;
+    }
+    final linked = Binding({
+      ...entry.data,
+      'work': ref.work,
+      'manualKey': entry.key,
+    });
+    if (!await refresh(linked, read: read) || !current(source)) return false;
+    final record = {
+      'work': ref.work,
+      'source': source.id,
+      'title': entry.title,
+      'origin': source.rule!.base.origin,
+    };
+    _write('seriesLink', entry.key, record);
+    remote.remove(entry.key);
+    seriesLinks[entry.key] = record;
+    notifyListeners();
+    return true;
+  }
+
+  void unlinkSeries(String key) {
+    _write('seriesLink', key, null);
+    seriesLinks.remove(key);
+    remote.removeWhere((_, b) => b.data['manualKey'] == key);
+    notifyListeners();
+  }
+
+  // 从资料页显式请求。标题只用于搜索，结果仍然需要同一个 Bangumi ID。
+  Future<({int matched, int failures})> findEpisodes(
+    Binding ref, {
+    Future<List<Binding>> Function(Source, String)? lookup,
+    ReadUrl read = readRuleUrl,
+    void Function(Binding)? onCandidate,
+  }) async {
+    if (!ref.work.startsWith('bgm:')) return (matched: 0, failures: 0);
+    var matched = 0, failures = 0;
+    final targets = searchable.toList();
+    await Future.wait(
+      targets.map((source) async {
+        try {
+          final items =
+              await (lookup?.call(source, ref.title) ??
+                  searchSource(source, ref.title, read: read));
+          if (!current(source)) return;
+          final matches = <Binding>[];
+          for (final hit in items.where((e) => e.source == source.id)) {
+            if (hit.entry && !hit.work.startsWith('bgm:')) {
+              onCandidate?.call(hit);
+              continue;
+            }
+            if (hit.work != ref.work) continue;
+            matches.addAll(
+              hit.entry ? await source.expand(hit, read: read) : [hit],
+            );
+            if (!current(source)) return;
+          }
+          if (matches.isNotEmpty) {
+            _replaceEpisodes(source, ref, matches);
+            matched += matches.length;
+          }
+        } on Exception {
+          failures++;
+        } on TypeError {
+          failures++;
+        }
+      }),
+    );
+    return (matched: matched, failures: failures);
+  }
+
+  bool hasValidSeriesLink(Binding ref) {
+    final key = ref.data['manualKey'];
+    if (key == null) return true;
+    final link = seriesLinks[key];
+    return link != null &&
+        link['work'] == ref.work &&
+        link['source'] == ref.source &&
+        link['origin'] == sources[ref.source]?.rule?.base.origin;
+  }
+
+  // 搜索所得的目录条目只在选中后请求分集，不能直接交给播放器。
+  Future<bool> refresh(Binding ref, {ReadUrl read = readRuleUrl}) async {
+    final source = sources[ref.source];
+    if (source == null || source.search == null || !current(source)) {
+      return false;
+    }
+    if (!ref.entry && !hasValidSeriesLink(ref)) return false;
+    try {
+      List<Binding> matches;
+      if (source.rule != null && ref.data['ref'] != null) {
+        final entry = Binding({...ref.data, 'kind': 'entry'});
+        matches = await source.expand(entry, read: read);
+      } else {
+        final hits = await searchSource(source, ref.title, read: read);
+        matches = [];
+        for (final hit in hits.where((b) => b.work == ref.work)) {
+          if (!current(source)) return false;
+          matches.addAll(
+            hit.entry ? await source.expand(hit, read: read) : [hit],
+          );
+        }
+      }
+      if (matches.isEmpty || !current(source)) return false;
+      _replaceEpisodes(source, ref, matches);
+      return true;
+    } on Exception {
+      return false;
+    } on TypeError {
+      return false;
+    }
+  }
+
+  List<Watch> get recent => history.values.toList().reversed.toList();
+  Watch? resume([String? work]) => recent
+      .where((r) => !r.done && (work == null || r.line.work == work))
+      .firstOrNull;
+  Iterable<Binding> get active sync* {
+    yield* downloads.copies;
+    for (final s in sources.values) {
+      if (!disabled.contains(s.id)) yield* s.items;
+    }
+    yield* remote.values.where((b) => !disabled.contains(b.source));
+  }
+
+  List<Binding> get works => {
+    for (final b in [
+      ...follows.values.map((f) => f.ref),
+      ...favorites.values,
+      ...history.values.map((r) => r.line),
+      ...active,
+    ])
+      b.work: b,
+  }.values.toList();
+  List<Episode> episodes(Binding work) {
+    final info = <String, Binding>{};
+    final groups = <String, List<Binding>>{};
+    for (final w in history.values.where((w) => w.line.work == work.work)) {
+      if (!w.line.pending) info[w.item] = w.line;
+    }
+    final all = work.local
+        ? [work]
+        : active.where((b) => !b.entry && b.work == work.work).toList();
+    for (final b in all.where((b) => !b.pending)) {
+      info[b.item] = b;
+      (groups[b.item] ??= []).add(b);
+    }
+    for (final b in all.where((b) => b.pending)) {
+      final id = links[b.key];
+      if (id != null && info.containsKey(id)) (groups[id] ??= []).add(b);
+    }
+    final list = info.values
+        .map((b) => Episode(b, groups[b.item] ?? []))
+        .toList();
+    list.sort((a, b) {
+      final x = a.info, y = b.info;
+      if (x.season != y.season) return x.season.compareTo(y.season);
+      if (x.kind != y.kind) return x.kind.compareTo(y.kind);
+      return x.number.compareTo(y.number);
+    });
+    return list;
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    _account?.close();
+    _account = null;
+    _scheduleTimer?.cancel();
+    downloads.dispose();
+    bangumi.close();
+    db.close();
+    super.dispose();
+  }
+}

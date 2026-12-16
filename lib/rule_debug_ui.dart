@@ -1,0 +1,419 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'catalog.dart';
+import 'library.dart';
+import 'rule_debug.dart';
+import 'theme.dart';
+
+Future<void> showRuleDebug(
+  BuildContext context,
+  Source source, {
+  Library? online,
+}) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => RuleDebugPage(source, online: online),
+  ),
+);
+
+class RuleDebugPage extends StatefulWidget {
+  const RuleDebugPage(this.source, {super.key, this.online});
+  final Source source;
+  final Library? online;
+
+  @override
+  State<RuleDebugPage> createState() => _RuleDebugPageState();
+}
+
+class _RuleDebugPageState extends State<RuleDebugPage> {
+  late final debug =
+      widget.online?.checkSource(widget.source) ??
+      RuleDebugger.offline(widget.source);
+  final keyword = TextEditingController();
+  final samples = {
+    for (final step in RuleStep.values.take(3)) step: TextEditingController(),
+  };
+  bool get busy => debug.running != null;
+  bool get fixed => widget.source.search == null;
+
+  @override
+  void dispose() {
+    keyword.dispose();
+    for (final field in samples.values) {
+      field.dispose();
+    }
+    debug.dispose();
+    super.dispose();
+  }
+
+  // 固定输入与示例规则配套，不使用真实搜索记录或网页缓存。
+  void fillSamples() {
+    final rule = widget.source.rule;
+    samples[RuleStep.search]!.text = rule == null
+        ? '[{"id":"1","series":"demo","title":"样本","episode":1,"url":"https://example.org/1.mp4"}]'
+        : rule.searchMode == 'api'
+        ? '{"data":{"items":[{"title":"样本","id":"demo","bangumi":37}]}}'
+        : '<article class="work" data-bangumi="37"><h3><a href="/demo">样本</a></h3></article>';
+    samples[RuleStep.chapters]!.text = rule?.chapterMode == 'api'
+        ? '{"slug":"demo","lines":[{"name":"A","episodes":[{"name":"01","url":"/watch/1"},{"name":"02","url":"/2.mp4"}]}]}'
+        : '<ul class="episodes"><li><a href="/watch/1">第01集</a></li><li><a href="/2.mp4">第02集</a></li></ul>';
+    samples[RuleStep.resolve]!.text = '<video><source src="/1.m3u8"></video>';
+    debug.reset();
+  }
+
+  void execute(RuleStep step, {bool all = false}) {
+    debug.run(
+      step,
+      keyword: keyword.text,
+      samples: {for (final e in samples.entries) e.key: e.value.text},
+      throughResolve: all,
+    );
+  }
+
+  Future<void> choose({required bool work}) async {
+    final count = work ? debug.workCount : debug.lineCount;
+    final current = work ? debug.work : debug.line;
+    final label = work ? '作品' : '资源';
+    final index = await showDialog<int>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('选择$label序号'),
+        content: SizedBox(
+          width: 320,
+          height: 320,
+          child: ListView.builder(
+            itemCount: count,
+            itemBuilder: (_, i) => ListTile(
+              selected: i == current,
+              title: Text('$label ${i + 1}'),
+              trailing: i == current ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(c, i),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || index == null || index == current || !debug.available) {
+      return;
+    }
+    if (work) {
+      debug.selectWork(index);
+    } else {
+      debug.selectLine(index);
+    }
+  }
+
+  Future<void> editSelectors(RuleStep step) async {
+    final initial = debug.selectors(step);
+    final changes = <String, String>{};
+    String? error;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text('试调${step.label}选择器'),
+          scrollable: true,
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('仅在本页生效，不修改来源。应用后请重新执行此步骤。'),
+                for (final entry in initial.entries)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: TextFormField(
+                      initialValue: entry.value,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(labelText: entry.key),
+                      onChanged: (text) => changes[entry.key] = text,
+                    ),
+                  ),
+                if (error != null)
+                  Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                try {
+                  if (changes.isNotEmpty) debug.trySelectors(step, changes);
+                  Navigator.pop(c);
+                } on FormatException {
+                  update(() => error = '请检查必填字段和选择器语法');
+                }
+              },
+              child: const Text('临时应用'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool needsSample(RuleStep step) =>
+      !debug.online &&
+      !fixed &&
+      (step == RuleStep.search ||
+          widget.source.rule != null && step != RuleStep.media);
+
+  Widget stage(RuleStep step) {
+    final result = debug.results[step];
+    final enabled =
+        debug.ready(step) &&
+        !(step == RuleStep.search &&
+            debug.online &&
+            !fixed &&
+            keyword.text.trim().isEmpty);
+    final work = step == RuleStep.search;
+    final count = work ? debug.workCount : debug.lineCount;
+    final position = work ? debug.work : debug.line;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: panel,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '0${step.index + 1}   ${step.label}',
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  if (debug.selectors(step).isNotEmpty)
+                    IconButton(
+                      tooltip: '试调${step.label}选择器',
+                      onPressed: busy ? null : () => editSelectors(step),
+                      icon: const Icon(Icons.tune),
+                    ),
+                  if (result != null)
+                    Text(
+                      '${result.ms} ms',
+                      style: const TextStyle(color: muted),
+                    ),
+                ],
+              ),
+              if (needsSample(step)) ...[
+                const SizedBox(height: 14),
+                TextField(
+                  controller: samples[step],
+                  minLines: 1,
+                  maxLines: 3,
+                  enabled: !busy,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: night,
+                    labelText: switch (step) {
+                      RuleStep.search => '搜索响应样本',
+                      RuleStep.chapters => '分集响应样本',
+                      _ => '播放页 HTML（直链可留空）',
+                    },
+                  ),
+                  onChanged: (_) => debug.reset(step),
+                ),
+              ],
+              if (step == RuleStep.media)
+                Text(
+                  debug.mediaHost == null
+                      ? '先解析播放方案，再单独检测媒体响应。'
+                      : '仅向 ${debug.mediaHost} 发送 HEAD。不下载正片，不跟随跳转，响应成功也不保证可以解码。',
+                  style: const TextStyle(color: muted),
+                ),
+              if (debug.running == step)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 10),
+                  child: LinearProgressIndicator(),
+                ),
+              if (result != null) ...[
+                const SizedBox(height: 10),
+                _Result(result),
+              ],
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    icon: Icon(
+                      result == null ? Icons.play_arrow : Icons.refresh,
+                      size: 18,
+                    ),
+                    onPressed: enabled ? () => execute(step) : null,
+                    label: Text(
+                      step == RuleStep.media ? '检测媒体响应' : '执行${step.label}',
+                    ),
+                  ),
+                  if ((work || step == RuleStep.chapters) && count > 1)
+                    TextButton(
+                      onPressed: busy ? null : () => choose(work: work),
+                      child: Text(
+                        '${work ? '作品' : '资源'} ${position + 1} / $count · 切换',
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(debug.online ? '来源健康检测' : '规则调试')),
+    body: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: ListenableBuilder(
+          listenable: Listenable.merge([debug, widget.online]),
+          builder: (context, _) {
+            if (!debug.available) {
+              return const Center(child: Text('来源或设置已变更，请返回后重新打开检测。'));
+            }
+            final ready =
+                !busy &&
+                (!debug.online || fixed || keyword.text.trim().isNotEmpty);
+            return ListView(
+              padding: const EdgeInsets.all(18),
+              children: [
+                Text(
+                  widget.source.type,
+                  style: const TextStyle(
+                    color: mint,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (fixed)
+                  const Text('使用已导入的 JSON 目录。前三步只在本机检查作品、分集和直链格式。')
+                else if (debug.online) ...[
+                  Text(
+                    '搜索关键词将发送给 ${Uri.parse(widget.source.search!).host}。连续检测会使用首部作品的首条资源，按规则读取搜索、分集及静态播放页。媒体响应需单独检测。',
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: keyword,
+                    enabled: !busy,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(labelText: '检测关键词'),
+                    onChanged: (_) => debug.reset(),
+                  ),
+                ] else
+                  const Text(
+                    '离线运行，不联网或保存样本。请粘贴对应的 HTML 或 JSON（每步最多 2 MB）。内置样本与项目示例规则配套。',
+                  ),
+                if (widget.online?.private == true)
+                  const Text('无痕观看期间不计入检测统计。'),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: ready
+                          ? () => execute(RuleStep.search, all: true)
+                          : null,
+                      icon: const Icon(Icons.play_circle_outline),
+                      label: Text(debug.online ? '检测前三步' : '运行三步'),
+                    ),
+                    if (!debug.online && !fixed)
+                      OutlinedButton(
+                        onPressed: busy ? null : fillSamples,
+                        child: const Text('载入示例'),
+                      ),
+                    if (debug.modified)
+                      TextButton(
+                        onPressed: busy ? null : debug.restoreSelectors,
+                        child: const Text('恢复原选择器'),
+                      ),
+                    if (debug.running case final running?)
+                      TextButton(
+                        onPressed: () => debug.reset(running),
+                        child: const Text('停止检测'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (debug.running case final step?)
+                  Text(
+                    '正在检测 · ${step.label}',
+                    style: const TextStyle(color: mint),
+                  ),
+                for (final step in RuleStep.values)
+                  if (debug.online || step != RuleStep.media) stage(step),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
+}
+
+class _Result extends StatelessWidget {
+  const _Result(this.result);
+  final StepResult result;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (result.state) {
+      CheckState.passed => mint,
+      CheckState.failed => Theme.of(context).colorScheme.error,
+      _ => Colors.amber,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(result.message, style: TextStyle(color: color)),
+        if (result.matches.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 14,
+            runSpacing: 4,
+            children: [
+              for (final e in result.matches.entries)
+                Text(
+                  '${e.key} × ${e.value}',
+                  style: TextStyle(
+                    color: e.value == 0 ? Colors.amber : muted,
+                    fontSize: 13,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}

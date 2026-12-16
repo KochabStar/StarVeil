@@ -1,0 +1,128 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'catalog.dart';
+import 'follow.dart';
+import 'library.dart';
+import 'theme.dart';
+
+class FollowActions extends StatelessWidget {
+  const FollowActions(this.lib, this.work, {super.key, required this.favorite});
+  final Library lib;
+  final Binding work;
+  final Widget favorite;
+
+  @override
+  Widget build(BuildContext context) {
+    if (work.local) return favorite;
+    final follow = lib.follows[work.work];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        favorite,
+        OutlinedButton.icon(
+          icon: Icon(follow == null ? Icons.add : Icons.check),
+          label: Text(follow == null ? '追更' : '已追更'),
+          onPressed: () => lib.setFollowing(work, follow == null),
+        ),
+        if (follow != null) _ReminderButton(lib, follow),
+      ],
+    );
+  }
+}
+
+class _ReminderButton extends StatelessWidget {
+  const _ReminderButton(this.lib, this.follow);
+  final Library lib;
+  final Follow follow;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: follow.notify ? '关闭首页提醒' : '开启首页提醒',
+    icon: Icon(
+      follow.notify
+          ? Icons.notifications_active_outlined
+          : Icons.notifications_off_outlined,
+      color: follow.notify ? mint : muted,
+    ),
+    onPressed: () => lib.setNotifications(follow.id, !follow.notify),
+  );
+}
+
+class FollowCard extends StatelessWidget {
+  const FollowCard(this.lib, this.status, {super.key, required this.onTap});
+  final Library lib;
+  final FollowStatus status;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final follow = status.follow;
+    final work = follow.ref;
+    final news = [
+      if (status.today) '今日播出',
+      if (status.updates.length == 1) '新增 ${status.updates.single.label}',
+      if (status.updates.length > 1) '新增 ${status.updates.length} 集',
+    ];
+    final progress = [
+      if (status.available == 0) '暂无正片资源' else '已有资源 ${status.available} 集',
+      if (status.unwatched > 0) '尚未观看 ${status.unwatched} 集',
+      if (status.inProgress > 0) '观看中 ${status.inProgress} 集',
+      if (status.available > 0 && status.unwatched + status.inProgress == 0)
+        '全部看完',
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              title: Text(
+                work.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    [
+                      if (work.year != null) '${work.year}',
+                      if (follow.id.startsWith('bgm:'))
+                        'Bangumi #${follow.id.substring(4)}'
+                      else
+                        work.sourceName,
+                    ].join(' · '),
+                    style: const TextStyle(fontSize: 12, color: muted),
+                  ),
+                  if (news.isNotEmpty)
+                    Text(news.join(' · '), style: const TextStyle(color: mint)),
+                  Text(
+                    progress.join(' · '),
+                    style: const TextStyle(color: muted),
+                  ),
+                ],
+              ),
+              trailing: _ReminderButton(lib, follow),
+              onTap: onTap,
+            ),
+            if (status.updates.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: TextButton.icon(
+                  icon: const Icon(Icons.done_all, size: 18),
+                  label: const Text('标为已读'),
+                  onPressed: () => lib.markUpdatesRead(work.work),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

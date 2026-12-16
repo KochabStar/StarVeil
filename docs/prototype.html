@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarVeil · 离线交互原型</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0c121c;--panel:#172331;--line:#344356;--ink:#f4f8ff;--dim:#afbed2;--mint:#8bf1d4}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+button,input{font:inherit;color:inherit;accent-color:var(--mint)}button{cursor:pointer;border:0;background:none;min-height:48px;border-radius:12px;padding:9px 16px;font-weight:600}
+button:hover:not(:disabled){background-color:#ffffff14}button:disabled{cursor:default;color:#a4afbc}button:focus-visible,input:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
+header,nav,.row,.actions,.bar,.brand,.controls{display:flex;align-items:center;gap:12px}.row,.actions,.controls{flex-wrap:wrap}.bar,header{justify-content:space-between}
+header,main,footer{width:min(1180px,92%);margin:auto}header{height:88px}.brand{font-size:23px;font-weight:750;letter-spacing:-1px;padding:0}.brand svg{width:35px}
+nav{gap:4px}nav button,.plain{color:var(--dim)}[aria-current=page],[aria-pressed=true],.accent{color:var(--mint);background:#8bf1d411}
+.primary,.primary:hover:not(:disabled){background:var(--mint);color:#092a26}.primary:hover:not(:disabled){filter:brightness(1.1)}.secondary,.episode{background:#daeaff12;border:1px solid #d6ebff40}.secondary[aria-pressed=true]{border-color:var(--mint)}
+main{min-height:65vh;padding:16px 0 44px}h1,h2,p{margin:0}h1{font-size:clamp(32px,4.2vw,56px);line-height:1.24;letter-spacing:.02em}h2{font-size:21px;margin:30px 0 16px}p,small,footer{color:var(--dim)}small,footer{font-size:14px}footer{padding:18px 0 38px;border-top:1px solid var(--line)}
+.hero,.screen,.poster{isolation:isolate;position:relative;overflow:hidden;border-radius:24px;background:var(--panel)}.art{position:absolute;inset:0;width:100%;height:100%;z-index:-2}.hero:after,.poster:after{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#07111ff5,#081526b0 35%,transparent 75%),linear-gradient(0deg,#07111f77,transparent 50%)}
+.hero{min-height:380px;display:flex;align-items:center;padding:clamp(24px,4vw,56px)}.copy{max-width:480px;display:grid;gap:15px}.copy p{color:#e0e9f4;text-shadow:0 1px 4px #000}.kicker{font-size:14px;color:var(--mint);font-weight:650;letter-spacing:.12em}.progress{width:min(100%,340px);height:5px;border-radius:5px;background:#ffffff41;overflow:hidden}.progress i{display:block;height:100%;background:var(--mint)}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}.card{display:grid;text-align:left;padding:0;gap:3px;align-content:start}.poster{display:block;aspect-ratio:1.6;width:100%;margin-bottom:8px;border-radius:15px}.poster:after{background:linear-gradient(transparent 50%,#06112099)}.poster span{position:absolute;left:14px;bottom:10px;font-size:13px;letter-spacing:.1em}.card strong{font-size:18px}.card small{font-weight:400}.card:hover .poster{box-shadow:inset 0 0 0 2px var(--mint)}
+form{display:flex;gap:10px;margin:24px 0}input[type=search]{min-width:0;flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}.empty{text-align:center;padding:54px 0}.empty button{margin-top:20px}.episode{min-width:84px}.episode small{display:block}.back{margin-bottom:12px;padding-left:0}
+.player{max-width:980px;margin:auto}.screen{aspect-ratio:16/8.4;display:grid;place-items:center}.screen .art{object-fit:cover}.sub,.comment{position:absolute;background:#0a0d15bb;padding:4px 10px;border-radius:6px;max-width:96%;text-align:center}.sub{bottom:7%}.comment{top:9%;right:7%;font-size:14px}.screen .toggle{background:#081829ce;border:1px solid #ffffff77;font-size:21px;border-radius:50%;height:64px;width:64px}
+input[type=range]{min-width:0;flex:1;margin:0;height:48px}.time{font-variant-numeric:tabular-nums;font-size:14px}.controls{gap:8px;margin:8px 0}.controls button{padding-inline:13px}.notice{background:#273239;border:1px solid #99d2bd47;border-radius:14px;padding:14px;margin:14px 0}.notice .actions{margin-top:12px}
+dialog{border:1px solid var(--line);border-radius:24px;padding:24px;color:var(--ink);background:#101c2b;width:min(460px,94vw);max-height:90dvh}dialog::backdrop{background:#040913bc}dialog h2{margin:0}dialog p{margin:10px 0 16px}.option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;background:var(--panel);text-align:left;margin:10px 0;padding:14px}.option[aria-current]{border:1px solid var(--mint);color:var(--mint)}.option small{font-weight:400}
+#toast{position:fixed;z-index:4;bottom:36px;left:50%;transform:translateX(-50%);background:#edf7f6;color:#122025;border-radius:14px;padding:12px 18px;max-width:92vw;width:max-content;box-shadow:0 8px 26px #02061170}#toast:empty{display:none}#toast button{color:#135f56;min-height:48px}
+@media(max-width:960px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:719px){body{padding-bottom:calc(76px + env(safe-area-inset-bottom))}header{height:68px}.brand{font-size:20px;gap:6px}main{padding-top:6px}.hero{min-height:410px;align-items:end;padding:20px;border-radius:18px}.hero .art{height:67%}.hero:after{background:linear-gradient(0deg,#081321 34%,#081321db 48%,transparent 85%)}.copy{gap:12px;margin-top:126px}.hero button{padding-inline:12px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px}.card strong{font-size:16px}.poster{aspect-ratio:1.35}nav{position:fixed;bottom:0;left:0;right:0;background:#111c2cf5;padding:8px 10px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--line);z-index:3}nav button{flex:1}.watching nav{display:none}.screen{aspect-ratio:1.55}.screen .toggle{height:52px;width:52px;font-size:16px}.sub,.comment{font-size:12px}.actions,.row{gap:8px}.controls{gap:4px}.controls button{padding-inline:10px}dialog{margin:auto 0 0;width:100%;max-width:100%;border-radius:22px 22px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom))}#toast{bottom:92px}.watching #toast{bottom:24px}.poster span{left:10px;bottom:6px}footer{font-size:13px}}
+</style>
+<header>
+<button class="brand" data-go="home" aria-label="StarVeil 首页"><svg viewBox="0 0 36 36" aria-hidden="true"><path fill="#8bf1d4" d="M18 0 Q20 16 36 18 Q20 20 18 36 Q16 20 0 18 Q16 16 18 0"/><circle cx="29" cy="6" r="3" fill="#ffbc84"/></svg>StarVeil</button>
+<nav aria-label="主导航"><button data-go="home">首页</button><button data-go="search">搜索</button><button data-go="library">片库</button></nav>
+<button class="plain" data-go="sources">示例来源</button>
+</header>
+<main tabindex="-1"></main>
+<footer>StarVeil　/　番剧原型与后续影视预览　 · 　片目与播放均为模拟，刷新可重置体验。</footer>
+<dialog aria-labelledby="heading"></dialog><div id="toast" role="status"></div>
+<script>
+const $=s=>document.querySelector(s), main=$('main'), modal=$('dialog');
+const works=[
+ ['潮汐列车','动画剧集',2026,'每逢满潮，一列沿海列车会开往地图上消失的车站。',4],
+ ['潮汐列车','电影',2022,'返乡的摄影师在旧车票背面，找到一封写给大海的信。',1],
+ ['山野来信','纪录片',2025,'穿过雾中的森林，拜访四位留在山谷的守林人。',4],
+ ['晚风电台','剧集',2024,'夜班主持人在城市天台，接到了来自明天的点歌电话。',3],
+ ['极昼航线','电影',2026,'极昼将尽，一艘观测船追随鲸群驶入无人海域。',1]
+];
+const colors=[['#202b65','#e77d86','#ffd795','#435785','#142c50'],['#6e334f','#f07857','#ffdb91','#8d4353','#3e2945'],['#1c525e','#7ab8ab','#ffedbc','#397976','#103941'],['#382553','#976197','#f6b1a0','#523c71','#201f44'],['#123764','#4e95b5','#e8f5ec','#386592','#122e54']];
+let svgId=0;
+function art(id){
+ const [sky,haze,sun,far,near]=colors[id], k='sky'+svgId++;
+ const repeat=(n,fn)=>Array.from({length:n},(_,i)=>fn(i)).join('');
+ const stars=repeat(50,i=>`<circle cx="${(37*i*i+13*i)%1000}" cy="${(61*i)%160}" r="${i%3*.45+.5}" fill="white" opacity=".6"/>`);
+ const water=repeat(45,i=>`<path d="M${(i*151)%980} ${281+i*29%150}h${10+i*7%82}" stroke="${sun}" opacity=".35"/>`);
+ const train=`<g fill="${near}"><path d="M0 340H1000V349H0Z"/>${repeat(13,i=>`<path d="M${i*85} 348h10l4 92h-18z"/>`)}<rect x="505" y="311" width="361" height="28" rx="9"/>${repeat(20,i=>`<rect x="${514+i*17}" y="317" width="${i%5?12:6}" height="10" rx="1" fill="${sun}"/>`)}<path d="M866 324l90 11h-90" fill="${sun}" opacity=".8"/></g>`;
+ const city=repeat(30,i=>`<g transform="translate(${i*35} ${230-i*71%110})"><rect width="34" height="240" fill="${near}"/>${repeat(5,j=>`<rect x="${6+j%2*12}" y="${12+j*20}" width="8" height="6" fill="${sun}"/>`)}</g>`);
+ const forest=repeat(28,i=>`<path transform="translate(${i*39} 375) scale(${.5+i*13%9/8})" d="M0-130l-31 74h14l-30 56h40v30H7V0h40L17-56h14Z" fill="${near}"/>`);
+ return `<svg class="art" aria-hidden="true" viewBox="0 0 1000 440" preserveAspectRatio="xMaxYMid slice"><defs><linearGradient id="${k}" x2="0" y2="1"><stop stop-color="${sky}"/><stop offset=".59" stop-color="${haze}"/><stop offset=".61" stop-color="${sun}"/><stop offset=".64" stop-color="${far}"/><stop offset="1" stop-color="${near}"/></linearGradient></defs><rect width="1000" height="440" fill="url(#${k})"/>${stars}<circle cx="${id===3?820:747}" cy="${id===3?108:174}" r="${id===4?43:73}" fill="${sun}"/><path d="M0 242L240 143 389 219 478 178 617 237 713 204 819 248 953 165 1000 172V271H0" fill="${far}"/><path d="M0 246L277 204 468 259 550 211 660 252 720 255 766 267H0M786 272L940 211 1000 225V272Z" fill="${near}"/>${water}${[train,'<path fill="'+near+'" d="M760 363l30-90v90zm40 0v-70l27 70zm-54 6h98l-20 14h-60z"/>',forest,city,'<path fill="#e8f5ec" d="M469 244l81-33 41 18-43-4zm356 25l130-103 45 6v22l-40-9-39 44-14-13z"/>'][id]}</svg>`;
+}
+let page='home',id=0,ep=3,running=false,trial=false,seconds=510,line=0,sub=true,comments=true;
+let pendingLine=0;
+const versionOf=l=>l===2?'加长版':'原版';
+let historyQuery='',failed=false;
+const preferred=new Map();
+const groupKey=()=>`${id}-${ep>works[id][4]?'special':'regular'}`;
+const missingLine=i=>i===1&&ep===2;
+const normalize=s=>s.replace(/\s+/g,'').toLowerCase();
+let folder='favorites',query='',toastTimer,wasPlaying=false,origin=null;
+const historyStack=[], favorites=new Set([0,2]);
+const records=new Map([['0-3',{id:0,ep:3,line:0,seconds:510}]]);
+const clock=s=>`${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+const movie=i=>works[i][4]===1;
+const label=(i,n)=>movie(i)?'正片':n>works[i][4]?'特别篇':`第 ${n} 集`;
+const lines=['甲线','乙线','丙线'];
+const duration=(i,l)=>movie(i)?(l===2?6300:5700):l===2?1620:1440;
+const latest=i=>[...records.values()].reverse().find(r=>(i==null||r.id===i)&&r.seconds<duration(r.id,r.line));
+const btn=(action,text,cls='secondary',extra='')=>`<button data-go="${action}" class="${cls}" ${extra}>${text}</button>`;
+const back=()=>btn('back','‹　返回','plain back');
+function notify(text,undo=''){
+ clearTimeout(toastTimer);$('#toast').innerHTML=text+undo;
+ toastTimer=setTimeout(()=>$('#toast').replaceChildren(),3500);
+}
+function save(force=false){
+ if(page!=='player'||trial||(!seconds&&!force))return;
+ const key=`${id}-${ep}`; records.delete(key);records.set(key,{id,ep,line,seconds});
+}
+function openPage(next,i=id,n=ep){
+ save();running=trial=failed=false;
+ if(['home','search','library'].includes(next))historyStack.length=0;
+ else if(page!=='player'||next!=='player')historyStack.push({page,id,ep,scroll:scrollY,focus:document.activeElement?.dataset.go});
+ page=next;id=i;ep=n;
+ if(next==='player'){
+  const r=records.get(`${id}-${ep}`),choice=preferred.get(groupKey());
+  line=r?.line??(missingLine(choice)?0:choice??0);seconds=r?.seconds??0;
+  running=seconds<duration(id,line);
+ }
+ render();scrollTo(0,0);if(next!=='search')main.focus({preventScroll:true});
+}
+function goBack(){
+ if(trial){endTrial(false);return}
+ save();running=false;
+ const prev=historyStack.pop()||{page:'home',id:0,ep:3,scroll:0};
+ ({page,id,ep}=prev);render();scrollTo(0,prev.scroll);
+ if(prev.focus)main.querySelector(`[data-go="${prev.focus}"]`)?.focus({preventScroll:true});
+}
+function card(i,record){
+ const [name,kind,year]=works[i];
+ const action=record?`play:${i}:${record.ep}`:`detail:${i}`;
+ const meta=record?`${label(i,record.ep)} · ${clock(record.seconds)}`:`${year} · ${kind}`;
+ return btn(action,`<span class="poster">${art(i)}<span>${kind}</span></span><strong>${name}</strong><small>${meta}</small>`,'card');
+}
+const grid=cards=>`<div class="grid">${cards.join('')}</div>`;
+function hero(i,detail){
+ const [name,kind,year,synopsis]=works[i],r=latest(i),n=r?.ep||1;
+ const primary=detail?(movie(i)?(r?'继续观看':'播放正片'):(r?`继续${label(i,n)}`:'播放第 1 集')):'继续观看';
+ const status=r?`${label(i,n)}　${clock(r.seconds)} / ${clock(duration(i,r.line))}`:'';
+ const collect=btn('favorite',favorites.has(i)?'✓ 已收藏':'＋ 收藏','secondary',`aria-pressed="${favorites.has(i)}"`);
+ return `<section class="hero">${art(i)}<div class="copy"><div class="kicker">${detail?kind+'　/　'+year:'继续观看　/　'+kind}</div><h1>${name}</h1>${detail?`<p>${synopsis}</p>`:''}${r?`<p>${status}</p><div class="progress"><i style="width:${100*r.seconds/duration(i,r.line)}%"></i></div>`:''}<div class="actions">${btn(`play:${i}:${n}`,'▶　'+primary,'primary')}${detail?collect:btn(`detail:${i}`,'查看详情')}</div></div></section>`;
+}
+function episodes(i){
+ if(movie(i))return '';
+ const item=n=>{const r=records.get(`${i}-${n}`);return btn(`play:${i}:${n}`,label(i,n)+(r?`<small>${r.seconds===duration(i,r.line)?'已看':clock(r.seconds)}</small>`:''),'episode')};
+ return `<h2>第一季</h2><div class="row">${Array.from({length:works[i][4]},(_,j)=>item(j+1)).join('')}</div><h2>特别篇</h2>${item(works[i][4]+1)}`;
+}
+function results(){
+ const hits=works.map((_,i)=>i).filter(i=>works[i][0].includes(query));
+ $('#results').innerHTML=hits.length?`<h2>${query?'搜索结果':'本机示例'} · ${hits.length}</h2>`+grid(hits.map(i=>card(i))):`<div class="empty"><p>没有找到匹配的作品</p>${btn('clear','清除关键词')}</div>`;
+}
+function historyResults(){
+ const q=normalize(historyQuery);
+ const matches=[...records.values()].reverse().filter(r=>normalize(works[r.id][0]+label(r.id,r.ep)).includes(q));
+ $('#historyResults').innerHTML=matches.length?grid(matches.map(r=>card(r.id,r))):`<div class="empty"><p>没有匹配的观看记录</p>${btn('clearHistory','清除关键词')}</div>`;
+}
+function render(){
+ document.body.classList.toggle('watching',page==='player');
+ document.querySelectorAll('nav button').forEach(b=>b.dataset.go===page?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
+ if(page==='home'){
+  const r=latest();main.innerHTML=(r?hero(r.id,false):'<h1>首页</h1>')+'<h2>片库精选</h2>'+grid(works.map((_,i)=>i).filter(i=>i!==r?.id).map(i=>card(i)));
+ }else if(page==='search'){
+  main.innerHTML='<h1>搜索</h1><form><input type="search" aria-label="搜索片名" placeholder="试试输入「潮汐」"><button class="primary">搜索</button></form><div id="results" aria-live="polite"></div>';
+  const input=$('input');input.value=query;input.focus();
+  input.oninput=()=>{query=input.value.trim();results()};$('form').onsubmit=e=>{e.preventDefault();results()};results();
+ }else if(page==='detail')main.innerHTML=back()+hero(id,true)+episodes(id);
+ else if(page==='library'){
+  const cards=[...favorites].map(i=>card(i));
+  main.innerHTML='<h1>片库</h1><div class="actions" style="margin:22px 0">'+['favorites','history'].map((x,i)=>btn(x,i?'历史':'收藏','secondary',`aria-pressed="${folder===x}"`)).join('')+'</div>';
+  if(folder==='history'){
+   main.insertAdjacentHTML('beforeend','<form><input type="search" aria-label="搜索本机片名或集号" placeholder="搜索本机片名或集号"><button class="secondary" type="button" data-go="clearHistory">清空筛选</button></form><div id="historyResults" aria-live="polite"></div>');
+   const input=$('input');input.value=historyQuery;
+   input.oninput=()=>{historyQuery=input.value;historyResults()};
+   $('form').onsubmit=e=>e.preventDefault();historyResults();
+  }else main.insertAdjacentHTML('beforeend',cards.length?grid(cards):`<div class="empty"><p>在作品详情点收藏，就能在这里找到它</p>${btn('search','去搜索')}</div>`);
+ }else renderPlayer();
+}
+function renderPlayer(){
+ const total=duration(id,line);
+ main.innerHTML=`<section class="player"><div class="bar">${back()}<strong>${works[id][0]} · ${label(id,ep)}</strong></div>
+ <div class="screen">${art(id)}${btn('toggle','','toggle')}${comments?'<span class="comment">这一帧好美　✧</span>':''}${sub?'<span class="sub">等下一阵风，我们就出发。</span>':''}</div>
+ <div class="row time"><span id="position"></span><input aria-label="播放位置" type="range" min="0" max="${total}" value="${seconds}"><span>${clock(total)}</span></div>
+ ${trial?`<div class="notice">试播中 · ${lines[line]}${versionOf(line)}　${versionOf(origin.line)}保留在 ${clock(origin.seconds)}<div class="actions">${btn('restore','返回'+versionOf(origin.line))}${btn('adopt','使用此版本','primary')}</div></div>`:''}
+ ${failed?`<div class="notice" role="alert">${lines[line]}连接中断，已保留 ${clock(seconds)}。<div class="actions">${btn('retry','重试','primary')}${btn('lines','切换线路')}</div></div>`:''}
+ <div class="controls">${trial||failed?'':btn('lines','线路 · '+lines[line],'secondary')}${!movie(id)&&!trial?btn('episodes','选集','plain'):''}${btn('sub','字幕','plain',`aria-pressed="${sub}"`)}${btn('comments','弹幕','plain',`aria-pressed="${comments}"`)}</div><small>模拟播放　·　拖动时间轴可定位，退出后本页保留进度。</small>${trial||failed?'':btn('fail','模拟断线','plain')}</section>`;
+ $('input').disabled=failed;$('.toggle').disabled=failed;
+ $('input').oninput=e=>{seconds=Number(e.target.value);if(seconds===total)running=false;updateTime()};updateTime();
+}
+function updateTime(){
+ $('#position').textContent=clock(seconds);$('input').value=seconds;$('input').setAttribute('aria-valuetext',clock(seconds));
+ $('.toggle').textContent=running?'Ⅱ':'▶';$('.toggle').setAttribute('aria-label',running?'暂停':seconds===duration(id,line)?'重新观看':'播放');
+}
+setInterval(()=>{if(running&&page==='player'&&!modal.open){seconds++;if(seconds>=duration(id,line)){running=false;save()}updateTime()}},1000);
+function panel(type){
+ if(!modal.open){wasPlaying=running;running=false;if(page==='player')updateTime()}
+ const title={lines:'选择线路',confirm:`要试播${versionOf(pendingLine)}吗？`,sources:'示例来源',episodes:'选集'}[type];
+ let body='';
+ if(type==='sources')body='<p>仅用于离线体验。甲线和乙线为同一剪辑，乙线缺少第 2 集。丙线提供加长版。</p><p>所有操作仅在当前页面生效，刷新后恢复初始记录。</p>';
+ if(type==='episodes')body=episodes(id);
+ if(type==='lines')body=`<p>${label(id,ep)} · ${clock(seconds)}　${movie(id)?'电影':ep>works[id][4]?'特别篇':'第一季'}</p>`+lines.map((s,i)=>{
+  const missing=missingLine(i),version=versionOf(i);
+  return btn('line:'+i,`<span>${s}　${version}<br><small>${missing?'本集缺失':clock(duration(id,i))}</small></span><span>${i===line?'使用中':missing?'不可用':'选择'}</span>`,'option',missing?'disabled':i===line?'aria-current="true"':'');
+ }).join('');
+ if(type==='confirm')body=`<p>版本时长不同。可从头试播，${versionOf(line)} ${clock(seconds)} 会保留。</p><div class="actions">${btn('trial','从头试播','primary')}${btn('dismiss','取消')}</div>`;
+ modal.innerHTML=`<div class="bar"><h2 id="heading">${title}</h2>${btn('dismiss','关闭','plain')}</div>`+body;
+ if(!modal.open)modal.showModal();modal.querySelector('button').focus();
+}
+function dismiss(){modal.close();if(page==='player'){running=wasPlaying;updateTime()}}
+modal.oncancel=e=>{e.preventDefault();dismiss()};
+function endTrial(adopt){
+ if(!adopt)({line,seconds,running,failed}=origin);
+ trial=false;origin=null;renderPlayer();save(adopt);$('[data-go=lines]').focus();notify((adopt?'已使用':'已返回')+versionOf(line)+' '+clock(seconds));
+}
+function act(value){
+ const [action,a,b]=value.split(':'),i=Number(a),n=Number(b);
+ if(['home','search','library'].includes(action)){if(action==='search')query='';openPage(action);return}
+ if(['sources','episodes','lines'].includes(action)){panel(action);return}
+ switch(action){
+ case 'back':goBack();break;
+ case 'clear':query='';$('input').value='';$('input').focus();results();break;
+ case 'detail':openPage('detail',i);break;
+ case 'play':if(modal.open)dismiss();openPage('player',i,n);break;
+ case 'favorite':case 'undo':{
+  const target=action==='undo'?i:id,remove=favorites.has(target);
+  if(remove)favorites.delete(target);else favorites.add(target);
+  if(page==='detail'){render();$('[data-go=favorite]').focus({preventScroll:true})}else if(page==='library')render();
+  notify(remove?'已取消收藏':'已收藏',remove?btn('undo:'+target,'撤销','plain'):'');break}
+ case 'favorites':case 'history':folder=action;render();break;
+ case 'clearHistory':historyQuery='';$('input').value='';historyResults();$('input').focus();break;
+ case 'fail':running=false;failed=true;save();renderPlayer();$('[data-go=retry]').focus();break;
+ case 'retry':failed=false;running=true;renderPlayer();$('.toggle').focus();notify('已恢复播放 '+clock(seconds));break;
+ case 'toggle':if(failed)break;if(seconds===duration(id,line))seconds=0;running=!running;updateTime();break;
+ case 'sub':case 'comments':if(action==='sub')sub=!sub;else comments=!comments;renderPlayer();$(`[data-go=${action}]`).focus();break;
+ case 'dismiss':dismiss();break;
+ case 'line':
+  if(i===line){preferred.set(groupKey(),i);dismiss();if(failed)act('retry');break}
+  if(versionOf(i)!==versionOf(line)){pendingLine=i;panel('confirm');break}
+  dismiss();notify(`已切至${lines[i]}，接续 ${clock(seconds)}`);
+  line=i;preferred.set(groupKey(),i);if(failed){failed=false;running=true}renderPlayer();$('[data-go=lines]').focus();break;
+ case 'trial':dismiss();save();origin={line,seconds,running,failed};failed=false;trial=true;line=pendingLine;seconds=0;running=true;renderPlayer();$('[data-go=restore]').focus();break;
+ case 'adopt':case 'restore':endTrial(action==='adopt');break;
+ }
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(b&&!b.disabled)act(b.dataset.go)});
+document.addEventListener('keydown',e=>{
+ if(modal.open)return;
+ if(e.key==='Escape'&&['detail','player'].includes(page)){goBack();return}
+ if(page==='player'&&!failed&&!e.target.closest('button,input')){
+  if(e.code==='Space'){e.preventDefault();act('toggle')}
+  if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();seconds=Math.min(duration(id,line)-1,Math.max(0,seconds+(e.key==='ArrowRight'?5:-5)));updateTime()}
+ }
+});
+render();
+</script>
+</html>

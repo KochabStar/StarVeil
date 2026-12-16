@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "id": "home.anime",
+  "name": "我的番剧目录",
+  "items": [
+    {
+      "id": "s1e1-a",
+      "series": "train",
+      "title": "潮汐列车",
+      "year": 2026,
+      "season": 1,
+      "episode": 1,
+      "cut": "tv",
+      "url": "https://media.example.org/train/01.mp4",
+      "comments": [[2000, "列车出发了"], [8000, "看窗外的海"]]
+    },
+    {
+      "id": "s1e1-b",
+      "series": "train",
+      "title": "潮汐列车",
+      "season": 1,
+      "episode": 1,
+      "cut": "tv",
+      "url": "https://backup.example.org/train/01/index.m3u8"
+    },
+    {
+      "id": "s1e2",
+      "series": "train",
+      "title": "潮汐列车",
+      "episode": 2,
+      "cut": "tv",
+      "url": "https://media.example.org/train/02.mp4"
+    },
+    {
+      "id": "special-1",
+      "series": "train",
+      "title": "潮汐列车",
+      "kind": "special",
+      "episode": 1,
+      "url": "https://media.example.org/train/sp.mp4"
+    },
+    {
+      "id": "unmatched",
+      "series": "train",
+      "title": "潮汐列车",
+      "raw": "未编号片段",
+      "url": "https://media.example.org/train/extra.mp4"
+    }
+  ]
+}

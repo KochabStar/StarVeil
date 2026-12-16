@@ -1,0 +1,1107 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
+
+import 'comment_panel.dart';
+import 'danmaku.dart';
+import 'danmaku_overlay.dart';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import 'catalog.dart';
+import 'download_ui.dart';
+import 'playback_options.dart';
+import 'library.dart';
+import 'theme.dart';
+
+class PlayerPage extends StatefulWidget {
+  const PlayerPage(this.lib, this.episode, {super.key});
+  final Library lib;
+  final Episode episode;
+  @override
+  State<PlayerPage> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
+  Library get lib => widget.lib;
+  late Episode episode = widget.episode;
+  late List<Episode> episodes;
+  Player? player;
+  VideoController? controller;
+  Binding? line;
+  Binding? original;
+  Duration position = Duration.zero,
+      total = Duration.zero,
+      originalPosition = Duration.zero;
+  Duration? dragging;
+  bool ready = false, done = false, failed = false, manual = false;
+  String? ruleFailure;
+  int session = 0;
+  final attempted = <String>{};
+  final subscriptions = <StreamSubscription>[];
+  Timer? timer, timeout;
+  bool get trial => original != null;
+  Episode? get next => adjacent(episode, episodes);
+  late PlaybackOptions options;
+  PreparedVideo? prepared;
+  bool triedPreload = false,
+      anime4k = false,
+      applyingShader = false,
+      skipCredits = true,
+      foreground = true;
+  Timer? autoTimer;
+
+  void discardPrepared() {
+    final item = prepared;
+    prepared = null;
+    if (item != null) unawaited(item.dispose());
+  }
+
+  Future<void> prefetch() async {
+    final ep = next;
+    if (ep == null ||
+        triedPreload ||
+        lib.private ||
+        trial ||
+        !options.preload ||
+        !foreground) {
+      return;
+    }
+    triedPreload = true;
+    final b = candidates(
+      ep,
+      lib.history[ep.id]?.line,
+      lib.preferred[ep.info.group],
+    ).firstOrNull;
+    if (b == null || b.offline || b.local) return;
+    final pending = PreparedVideo(b);
+    prepared = pending;
+    try {
+      await pending.prepare(lib.address).timeout(const Duration(seconds: 18));
+    } catch (_) {
+      if (prepared == pending) discardPrepared();
+    }
+  }
+
+  void finish({bool credits = false}) {
+    if (!ready || done || trial && credits) return;
+    if (credits) player?.pause();
+    setState(() {
+      done = true;
+      position = total;
+    });
+    save();
+    final following = next, token = session;
+    if (!options.autoplay ||
+        trial ||
+        following == null ||
+        !foreground ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    autoTimer?.cancel();
+    autoTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted &&
+          session == token &&
+          done &&
+          foreground &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        start(following);
+      }
+    });
+    setState(() {});
+  }
+
+  Future<void> configurePlayback() async {
+    final token = session;
+    final playing = player?.state.playing ?? false;
+    autoTimer?.cancel();
+    await player?.pause();
+    if (!mounted || token != session) return;
+    final result = await editPlayback(context, options);
+    if (!mounted || token != session) return;
+    if (result != null) {
+      setState(() {
+        options = result;
+        skipCredits = true;
+      });
+      lib.setPlaybackOptions(episode.info.group, result);
+      if (!result.preload) {
+        discardPrepared();
+        triedPreload = false;
+      }
+    }
+    if (playing && !done) player?.play();
+    reveal();
+  }
+
+  Future<void> toggleShader() async {
+    if (applyingShader || !ready) return;
+    final token = session;
+    final enabled = !anime4k;
+    setState(() => applyingShader = true);
+    try {
+      final ok = await Anime4K.set(player!, enabled);
+      if (!mounted || session != token) return;
+      if (ok) {
+        setState(() => anime4k = enabled);
+        notice(enabled ? '已加载 Anime4K · 放大画面时按需生效' : '已关闭 Anime4K');
+      } else {
+        notice('当前设备未能切换 Anime4K');
+      }
+    } catch (_) {
+      if (mounted && token == session) notice('当前设备无法加载着色器');
+    } finally {
+      if (mounted && token == session) setState(() => applyingShader = false);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    episodes = lib.episodes(episode.info);
+    timer = Timer.periodic(const Duration(seconds: 10), (_) => save());
+    start(episode);
+  }
+
+  void start(Episode ep) {
+    episode = ep;
+    options = lib.playbackOptions[ep.info.group] ?? const PlaybackOptions();
+    triedPreload = false;
+    resetComments();
+    original = null;
+    beforeTrial = null;
+    attempted.clear();
+    manual = false;
+    final previous = lib.history[ep.id];
+    position = previous == null || previous.done
+        ? Duration.zero
+        : previous.position;
+    total = previous?.duration ?? Duration.zero;
+    line = previous?.line;
+    done = false;
+    tryNext();
+  }
+
+  void tryNext() {
+    final options = candidates(
+      episode,
+      line,
+      lib.preferred[episode.info.group],
+    );
+    final option = options.where((b) => !attempted.contains(b.key)).firstOrNull;
+    if (option == null) {
+      failed = true;
+      ready = false;
+      release();
+      if (mounted) setState(() {});
+      return;
+    }
+    load(option, position);
+  }
+
+  void release() {
+    session++;
+    autoTimer?.cancel();
+    timeout?.cancel();
+    for (final sub in subscriptions) {
+      sub.cancel();
+    }
+    subscriptions.clear();
+    final old = player;
+    player = null;
+    controller = null;
+    if (old != null) unawaited(old.dispose());
+  }
+
+  void save() {
+    if (!ready || trial || line == null || position == Duration.zero && !done) {
+      return;
+    }
+    lib.record(
+      Watch(episode.id, line!, position, total, done),
+      remember: manual,
+    );
+    manual = false;
+  }
+
+  void failure(int token) {
+    if (!mounted || token != session || done) return;
+    save();
+    manual = false;
+    tryNext();
+  }
+
+  Future<void> load(Binding b, Duration from) async {
+    release();
+    final token = session;
+    ruleFailure = null;
+    attempted.add(b.key);
+    line = b;
+    embedded = b.comments
+        .map(TimedComment.parse)
+        .whereType<TimedComment>()
+        .toList();
+    combine();
+    visible = true;
+    position = from;
+    dragging = null;
+    ready = false;
+    failed = false;
+    done = false;
+    final warmed = prepared;
+    final reuse =
+        warmed != null &&
+        warmed.loaded &&
+        warmed.binding.key == b.key &&
+        warmed.binding.item == episode.id;
+    if (reuse) {
+      prepared = null;
+    } else {
+      discardPrepared();
+    }
+    anime4k = false;
+    applyingShader = false;
+    skipCredits = true;
+    final p = reuse ? warmed.player : Player();
+    player = p;
+    final video = reuse ? warmed.video : VideoController(p);
+    controller = video;
+    setState(() {});
+    timeout = Timer(const Duration(seconds: 20), () => failure(token));
+    subscriptions.add(
+      p.stream.error.listen((_) {
+        if (!ready || !p.state.playing) failure(token);
+      }),
+    );
+    subscriptions.add(
+      p.stream.position.listen((pos) {
+        if (token != session || !ready || done || pos <= Duration.zero) return;
+        setState(() {
+          position = pos;
+          total = p.state.duration;
+        });
+        if (!trial && dragging == null && foreground && p.state.playing) {
+          if (options.nearEnd(pos, total) && !triedPreload && options.preload) {
+            unawaited(prefetch());
+          }
+          if (skipCredits && options.atCredits(pos, total)) {
+            finish(credits: true);
+          }
+        }
+      }),
+    );
+    subscriptions.add(
+      p.stream.buffering.listen((_) {
+        if (mounted && ready && session == token) setState(() {});
+      }),
+    );
+    subscriptions.add(
+      p.stream.playing.listen((playing) {
+        if (token != session || !ready) return;
+        if (!playing) save();
+        setState(() {});
+      }),
+    );
+    subscriptions.add(
+      p.stream.completed.listen((value) {
+        if (token != session || !ready || !value || done) return;
+        finish();
+      }),
+    );
+    try {
+      if (!reuse) {
+        final address = await lib.address(b);
+        if (!mounted || session != token) return;
+        await p.open(Media(address), play: false);
+      }
+      if (!mounted || session != token) return;
+      if (p.state.duration == Duration.zero) {
+        await p.stream.duration
+            .firstWhere((d) => d > Duration.zero)
+            .timeout(const Duration(seconds: 12));
+      }
+      if (!mounted || session != token) return;
+      total = p.state.duration;
+      if (from >= total && from > Duration.zero) {
+        failure(token);
+        return;
+      }
+      final target = trial ? from : options.opening(from, total);
+      if (target > Duration.zero) {
+        await p.seek(target);
+        position = target;
+      }
+      if (!trial && from > Duration.zero && options.atCredits(from, total)) {
+        skipCredits = false;
+      }
+      if (!mounted || session != token) return;
+      await p.play();
+      await video.waitUntilFirstFrameRendered.timeout(
+        const Duration(seconds: 15),
+      );
+      if (!mounted || session != token) return;
+      timeout?.cancel();
+      setState(() {
+        ready = true;
+      });
+      reveal();
+      if (attempted.length > 1) {
+        notice('已切换到 ${b.routeName} · ${clock(target)}');
+      }
+      if (target > from) notice('已跳过片头 · ${clock(target)}');
+      if (b.data['localSubtitle'] case final String path) {
+        try {
+          await p.setSubtitleTrack(
+            SubtitleTrack.uri(Uri.file(path).toString(), title: '离线字幕'),
+          );
+        } catch (_) {
+          if (mounted && token == session) notice('离线字幕不可用');
+        }
+      }
+    } on FormatException catch (e) {
+      if (mounted && token == session) ruleFailure = e.message;
+      failure(token);
+    } catch (_) {
+      failure(token);
+    }
+  }
+
+  void notice(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).removeCurrentSnackBar();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    foreground = state == AppLifecycleState.resumed;
+    if (!foreground) {
+      autoTimer?.cancel();
+      discardPrepared();
+      triedPreload = false;
+      save();
+      player?.pause();
+    }
+  }
+
+  @override
+  void dispose() {
+    hideTimer?.cancel();
+    discardPrepared();
+    keyboard.dispose();
+    if (full) unawaited(defaultExitNativeFullscreen());
+    WidgetsBinding.instance.removeObserver(this);
+    timer?.cancel();
+    release();
+    super.dispose();
+  }
+
+  Future<void> seek(Duration target) async {
+    final token = session;
+    autoTimer?.cancel();
+    skipCredits = !options.atCredits(target, total);
+    await player?.seek(target);
+    if (!mounted || session != token) return;
+    setState(() {
+      position = target;
+      dragging = null;
+      done = false;
+    });
+    save();
+  }
+
+  Future<void> chooseLine() async {
+    final token = session;
+    final wasPlaying = player?.state.playing ?? false;
+    player?.pause();
+    save();
+    final choice = await showDialog<Binding>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: Text('选择线路 · ${clock(position)}'),
+        children: [
+          for (final b in episode.lines)
+            ListTile(
+              title: Text(b.routeName),
+              subtitle: Text(b.cut.isEmpty ? '版本未知' : b.cut),
+              trailing: b.key == line?.key
+                  ? const Icon(Icons.check, color: mint)
+                  : null,
+              onTap: () => Navigator.pop(c, b),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || token != session) return;
+    if (choice == null) {
+      if (wasPlaying) player?.play();
+      return;
+    }
+    final different = line != null && !choice.sameCut(line!);
+    if (different) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('版本不同或尚未确认'),
+          content: Text('从头试播，原版 ${clock(position)} 的进度会保留。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('从头试播'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || token != session) return;
+      if (ok != true) {
+        if (wasPlaying) player?.play();
+        return;
+      }
+      original = line;
+      originalPosition = position;
+      beforeTrial = selection;
+      selection = CommentSelection(CommentStyle.fromJson(selection.style.data));
+    }
+    attempted.clear();
+    manual = true;
+    load(choice, different ? Duration.zero : position);
+  }
+
+  Future<void> reselectFile() async {
+    final token = session;
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: '视频',
+            extensions: [
+              'mp4',
+              'mkv',
+              'webm',
+              'avi',
+              'mov',
+              'm4v',
+              'ts',
+              'flv',
+            ],
+            mimeTypes: ['video/*'],
+          ),
+        ],
+      );
+      if (!mounted || token != session || file == null) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('确认是同一版本？'),
+          content: Text('${file.name}\\n确认后从 ${clock(position)} 继续播放。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || token != session || ok != true) return;
+      final b = Binding({...episode.info.data, 'url': file.path});
+      episode = Episode(b, [b]);
+      attempted.clear();
+      load(b, position);
+    } catch (_) {
+      notice('无法读取文件');
+    }
+  }
+
+  void restore() {
+    final old = original!;
+    original = null;
+    if (beforeTrial != null) selection = beforeTrial!;
+    beforeTrial = null;
+    attempted.clear();
+    manual = false;
+    if (episode.lines.any((b) => b.key == old.key)) {
+      load(episode.lines.firstWhere((b) => b.key == old.key), originalPosition);
+    } else {
+      line = old;
+      position = originalPosition;
+      tryNext();
+    }
+  }
+
+  Future<void> tracks() async {
+    final p = player!;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('音轨与字幕'),
+        children: [
+          for (final t in p.state.tracks.audio)
+            ListTile(
+              leading: const Icon(Icons.audiotrack),
+              title: Text(t.title ?? t.language ?? '音轨 ${t.id}'),
+              onTap: () {
+                Navigator.pop(c);
+                p.setAudioTrack(t);
+              },
+            ),
+          for (final t in p.state.tracks.subtitle)
+            ListTile(
+              leading: const Icon(Icons.subtitles_outlined),
+              title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
+              onTap: () {
+                Navigator.pop(c);
+                p.setSubtitleTrack(t);
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.add),
+            title: const Text('打开外挂字幕'),
+            onTap: () async {
+              Navigator.pop(c);
+              try {
+                final file = await openFile(
+                  acceptedTypeGroups: const [
+                    XTypeGroup(
+                      label: '字幕',
+                      extensions: ['srt', 'ass', 'ssa', 'vtt'],
+                    ),
+                  ],
+                );
+                if (file != null && mounted && p == player) {
+                  await p.setSubtitleTrack(
+                    SubtitleTrack.uri(
+                      Uri.file(file.path).toString(),
+                      title: file.name,
+                    ),
+                  );
+                }
+              } catch (_) {
+                notice('字幕加载失败');
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool full = false, visible = true;
+  Timer? hideTimer;
+  final keyboard = FocusNode();
+  late CommentSelection selection;
+  CommentSelection? beforeTrial;
+  List<TimedComment> embedded = const [], merged = const [];
+  double horizontal = 0;
+
+  void resetComments() {
+    selection = CommentSelection(
+      CommentStyle.fromJson(lib.commentStyle.data),
+      match: lib.private ? null : lib.commentMatches[episode.id],
+    );
+  }
+
+  void combine() {
+    merged = [...embedded, ...selection.extra]
+      ..sort((a, b) => a.ms.compareTo(b.ms));
+  }
+
+  void toggleComments() {
+    setState(() => selection.style.enabled = !selection.style.enabled);
+    lib.saveCommentStyle(selection.style);
+  }
+
+  Future<void> editComments() async {
+    final token = session;
+    final wasPlaying = player?.state.playing ?? false;
+    await player?.pause();
+    if (!mounted || token != session) return;
+    final picked = await showDialog<CommentSelection>(
+      context: context,
+      builder: (_) =>
+          CommentPanel(lib, episode, selection, embedded: embedded.length),
+    );
+    if (!mounted || token != session) return;
+    if (picked != null) {
+      setState(() {
+        selection = picked;
+        combine();
+      });
+      lib.saveCommentStyle(selection.style);
+      if (!trial) lib.matchComments(episode.id, selection.match);
+    }
+    if (wasPlaying) player?.play();
+    reveal();
+  }
+
+  void reveal() {
+    hideTimer?.cancel();
+    if (!visible) setState(() => visible = true);
+    if (full) {
+      hideTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted &&
+            full &&
+            ready &&
+            !trial &&
+            dragging == null &&
+            player?.state.playing == true) {
+          setState(() => visible = false);
+        }
+      });
+    }
+  }
+
+  void changeFullscreen() {
+    setState(() => full = !full);
+    if (full) {
+      unawaited(defaultEnterNativeFullscreen());
+    } else {
+      unawaited(defaultExitNativeFullscreen());
+    }
+    keyboard.requestFocus();
+    reveal();
+  }
+
+  void togglePlayback() {
+    if (!ready) return;
+    if (done) {
+      attempted.clear();
+      load(line!, Duration.zero);
+    } else {
+      player?.playOrPause();
+    }
+    reveal();
+  }
+
+  Duration bound(int ms) =>
+      Duration(milliseconds: ms.clamp(0, total.inMilliseconds));
+  void skip(int seconds) {
+    if (!ready) return;
+    seek(bound(position.inMilliseconds + seconds * 1000));
+    reveal();
+  }
+
+  void volume(double delta) {
+    if (!ready) return;
+    final p = player!;
+    final next = (p.state.volume + delta).clamp(0, 100).toDouble();
+    p.setVolume(next);
+    notice('音量 ${next.round()}%');
+  }
+
+  KeyEventResult onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent || ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape && full) {
+      changeFullscreen();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF || key == LogicalKeyboardKey.f11) {
+      if (event is KeyDownEvent) changeFullscreen();
+      return KeyEventResult.handled;
+    }
+    if (!ready) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.keyD) {
+      if (event is KeyDownEvent) toggleComments();
+      return KeyEventResult.handled;
+    }
+    if (!keyboard.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) togglePlayback();
+    } else if (key == LogicalKeyboardKey.arrowLeft) {
+      skip(-10);
+    } else if (key == LogicalKeyboardKey.arrowRight) {
+      skip(10);
+    } else if (key == LogicalKeyboardKey.arrowUp) {
+      volume(5);
+    } else if (key == LogicalKeyboardKey.arrowDown) {
+      volume(-5);
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  Widget videoArea() {
+    final p = player;
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (controller != null)
+            Video(
+              key: ValueKey(session),
+              controller: controller!,
+              controls: NoVideoControls,
+            ),
+          if (ready && selection.style.enabled && merged.isNotEmpty && !done)
+            DanmakuOverlay(
+              comments: merged,
+              style: selection.style,
+              time: (dragging ?? position).inMilliseconds - selection.offset,
+              playing:
+                  dragging == null && p!.state.playing && !p.state.buffering,
+              rate: p!.state.rate,
+            ),
+          if (!ready)
+            Center(
+              child: failed
+                  ? Text(
+                      '${ruleFailure ?? '当前版本无法播放'}\n已保留 ${clock(position)}，请重试或选择其他线路',
+                      textAlign: TextAlign.center,
+                    )
+                  : const CircularProgressIndicator(),
+            ),
+          if (ready)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                keyboard.requestFocus();
+                if (full) {
+                  if (visible) {
+                    setState(() => visible = false);
+                  } else {
+                    reveal();
+                  }
+                } else {
+                  togglePlayback();
+                }
+              },
+              onDoubleTap: changeFullscreen,
+              onHorizontalDragStart: (_) {
+                horizontal = position.inMilliseconds.toDouble();
+                reveal();
+              },
+              onHorizontalDragUpdate: (d) {
+                horizontal += d.delta.dx * 250;
+                setState(() => dragging = bound(horizontal.round()));
+              },
+              onHorizontalDragEnd: (_) {
+                if (dragging != null) seek(dragging!);
+                reveal();
+              },
+              onHorizontalDragCancel: () => setState(() => dragging = null),
+              child: Center(
+                child: dragging != null
+                    ? ColoredBox(
+                        color: Colors.black54,
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Text(
+                            clock(dragging!),
+                            style: const TextStyle(fontSize: 22),
+                          ),
+                        ),
+                      )
+                    : p!.state.playing
+                    ? null
+                    : const Icon(Icons.play_circle_fill, size: 64),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget controls() {
+    final time = dragging ?? position;
+    final p = player;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(clock(time)),
+            Expanded(
+              child: Slider(
+                value: time.inMilliseconds
+                    .clamp(0, max(1, total.inMilliseconds))
+                    .toDouble(),
+                max: max(1, total.inMilliseconds).toDouble(),
+                onChanged: ready
+                    ? (v) => setState(
+                        () => dragging = Duration(milliseconds: v.round()),
+                      )
+                    : null,
+                onChangeEnd: ready
+                    ? (v) => seek(Duration(milliseconds: v.round()))
+                    : null,
+              ),
+            ),
+            Text(clock(total)),
+          ],
+        ),
+        if (autoTimer?.isActive == true)
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('即将播放 · ${next?.info.label ?? ''}'),
+              TextButton(
+                onPressed: () => setState(() => autoTimer?.cancel()),
+                child: const Text('取消连播'),
+              ),
+            ],
+          ),
+        if (trial)
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('试播中 · 保留 ${clock(originalPosition)}'),
+              TextButton(onPressed: restore, child: const Text('返回原版')),
+              TextButton(
+                onPressed: ready
+                    ? () {
+                        setState(() {
+                          original = null;
+                          beforeTrial = null;
+                        });
+                        lib.matchComments(episode.id, selection.match);
+                        manual = true;
+                        save();
+                      }
+                    : null,
+                child: const Text('使用此版本'),
+              ),
+            ],
+          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (failed)
+              FilledButton(
+                onPressed: () {
+                  attempted.clear();
+                  tryNext();
+                },
+                child: const Text('重试'),
+              ),
+            if (failed && episode.info.local)
+              OutlinedButton(
+                onPressed: reselectFile,
+                child: const Text('重新选择文件'),
+              ),
+            if (ready)
+              IconButton.filled(
+                tooltip: done
+                    ? '重新观看'
+                    : p!.state.playing
+                    ? '暂停'
+                    : '播放',
+                onPressed: done
+                    ? () {
+                        attempted.clear();
+                        load(line!, Duration.zero);
+                      }
+                    : p!.playOrPause,
+                icon: Icon(
+                  done
+                      ? Icons.replay
+                      : p!.state.playing
+                      ? Icons.pause
+                      : Icons.play_arrow,
+                ),
+              ),
+            if (!trial && !episode.info.local)
+              OutlinedButton(
+                onPressed: chooseLine,
+                child: Text('线路 · ${line?.routeName ?? '选择'}'),
+              ),
+            if (!trial && next != null)
+              TextButton(
+                onPressed: () {
+                  save();
+                  start(next!);
+                },
+                child: const Text('下一集'),
+              ),
+            if (!trial &&
+                lib.downloads.available &&
+                episode.lines.any((b) => !b.local && !b.offline && !b.pending))
+              DownloadButton(lib.downloads, episode),
+            if (ready) ...[
+              if (!trial)
+                TextButton.icon(
+                  onPressed: configurePlayback,
+                  icon: const Icon(Icons.skip_next),
+                  label: const Text('跳过与连播'),
+                ),
+              FilterChip(
+                label: const Text('Anime4K'),
+                selected: anime4k,
+                onSelected: applyingShader ? null : (_) => toggleShader(),
+              ),
+              PopupMenuButton<double>(
+                tooltip: '倍速',
+                onSelected: (v) async {
+                  await p.setRate(v);
+                  if (mounted) setState(() {});
+                },
+                itemBuilder: (_) => [
+                  for (final rate in [.5, 1.0, 1.25, 1.5, 2.0])
+                    PopupMenuItem(value: rate, child: Text('$rate ×')),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text('${p!.state.rate} ×'),
+                ),
+              ),
+              TextButton(onPressed: tracks, child: const Text('音轨与字幕')),
+
+              IconButton(
+                tooltip: selection.style.enabled ? '关闭弹幕' : '开启弹幕',
+                onPressed: toggleComments,
+                icon: Icon(
+                  Icons.subtitles_outlined,
+                  color: selection.style.enabled ? mint : muted,
+                ),
+              ),
+              TextButton(
+                onPressed: editComments,
+                child: Text('弹幕设置 · ${merged.length}'),
+              ),
+            ],
+            IconButton(
+              tooltip: full ? '退出全屏' : '全屏',
+              onPressed: changeFullscreen,
+              icon: Icon(full ? Icons.fullscreen_exit : Icons.fullscreen),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = '${episode.info.title} · ${episode.info.label}';
+    return PopScope<void>(
+      canPop: !full,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          if (full) changeFullscreen();
+          return;
+        }
+        save();
+        ready = false;
+        timer?.cancel();
+        autoTimer?.cancel();
+        discardPrepared();
+        timeout?.cancel();
+        session++;
+        player?.pause();
+      },
+      child: Focus(
+        focusNode: keyboard,
+        autofocus: true,
+        onKeyEvent: onKey,
+        child: Scaffold(
+          backgroundColor: full ? Colors.black : night,
+          appBar: full
+              ? null
+              : AppBar(
+                  title: Text(title, style: const TextStyle(fontSize: 17)),
+                  actions: [
+                    if (lib.private)
+                      const Text('无痕  ', style: TextStyle(color: mint)),
+                  ],
+                ),
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                if (full) {
+                  return MouseRegion(
+                    onHover: (_) => reveal(),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        videoArea(),
+                        if (visible || failed || trial || done) ...[
+                          Align(
+                            alignment: Alignment.topLeft,
+                            child: ColoredBox(
+                              color: Colors.black54,
+                              child: Row(
+                                children: [
+                                  IconButton(
+                                    tooltip: '返回窗口',
+                                    onPressed: changeFullscreen,
+                                    icon: const Icon(Icons.arrow_back),
+                                  ),
+                                  Expanded(
+                                    child: Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (lib.private) const Text('无痕  '),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            child: ColoredBox(
+                              color: Colors.black87,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight: box.maxHeight * .48,
+                                ),
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: controls(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1160),
+                    child: ListView(
+                      padding: const EdgeInsets.all(12),
+                      children: [
+                        SizedBox(
+                          height: min(box.maxHeight * .68, box.maxWidth * .56),
+                          child: videoArea(),
+                        ),
+                        controls(),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

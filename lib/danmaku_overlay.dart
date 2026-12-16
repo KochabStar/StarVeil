@@ -1,0 +1,211 @@
+import 'dart:math';
+
+import 'package:flutter/scheduler.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'danmaku.dart';
+
+class PositionedComment {
+  const PositionedComment(this.comment, this.row, this.duration);
+  final TimedComment comment;
+  final int row, duration;
+  double progress(int time) => (time - comment.ms) / duration;
+}
+
+/// 每条轨道在上一条弹幕离开后才重新使用。按媒体时间排布，拖动后能恢复同一画面。
+class CommentSchedule {
+  final List<PositionedComment> entries = [];
+  static const maxLifetime = 14000;
+  CommentSchedule(
+    List<TimedComment> comments,
+    int capacity,
+    CommentStyle style,
+  ) {
+    final free = List.filled(capacity, 0);
+    for (final c in style.filter(comments)) {
+      if (free.where((v) => v > c.ms).length >= style.rows) continue;
+      final i = c.mode == CommentMode.bottom
+          ? free.lastIndexWhere((v) => v <= c.ms)
+          : free.indexWhere((v) => v <= c.ms);
+      if (i < 0) continue;
+      final duration = c.mode == CommentMode.scroll
+          ? (7000 / style.speed).round()
+          : 4000;
+      entries.add(PositionedComment(c, i, duration));
+      free[i] = c.ms + duration;
+    }
+  }
+  Iterable<PositionedComment> at(int time) sync* {
+    int low = 0, high = entries.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (entries[mid].comment.ms < time - maxLifetime) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    for (int i = low; i < entries.length; i++) {
+      final entry = entries[i];
+      if (entry.comment.ms > time) break;
+      if (time < entry.comment.ms + entry.duration) yield entry;
+    }
+  }
+}
+
+class DanmakuOverlay extends StatefulWidget {
+  const DanmakuOverlay({
+    super.key,
+    required this.comments,
+    required this.style,
+    required this.time,
+    required this.playing,
+    required this.rate,
+  });
+  final List<TimedComment> comments;
+  final CommentStyle style;
+  final int time;
+  final bool playing;
+  final double rate;
+  @override
+  State<DanmakuOverlay> createState() => _DanmakuOverlayState();
+}
+
+class _DanmakuOverlayState extends State<DanmakuOverlay>
+    with SingleTickerProviderStateMixin {
+  late final ValueNotifier<int> frame = ValueNotifier(widget.time);
+  late final Ticker ticker = createTicker((elapsed) {
+    // 只补间相邻的播放进度事件，不让弹幕在缓冲期间持续前进。
+    frame.value =
+        widget.time +
+        (min(400, elapsed.inMilliseconds - anchor) * widget.rate).round();
+    last = elapsed.inMilliseconds;
+  });
+  int last = 0, anchor = 0, capacity = 0;
+  CommentSchedule? schedule;
+  // 每帧只移动已排版的文字，离开画面的弹幕立即释放。
+  final painters = <TimedComment, TextPainter>{};
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) ticker.start();
+  }
+
+  @override
+  void didUpdateWidget(DanmakuOverlay old) {
+    super.didUpdateWidget(old);
+    if (old.comments != widget.comments || old.style != widget.style) {
+      schedule = null;
+    }
+    if (old.style.opacity != widget.style.opacity) {
+      for (final painter in painters.values) {
+        painter.dispose();
+      }
+      painters.clear();
+    }
+    if (old.time != widget.time || old.playing != widget.playing) {
+      frame.value = widget.time;
+      anchor = last;
+    }
+    if (widget.playing != ticker.isActive) {
+      anchor = last = 0;
+      if (widget.playing) {
+        ticker.start();
+      } else {
+        ticker.stop();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final painter in painters.values) {
+      painter.dispose();
+    }
+    ticker.dispose();
+    frame.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (_, box) {
+          final rows = ((box.maxHeight - 12) / 30).floor().clamp(1, 48);
+          if (capacity != rows || schedule == null) {
+            capacity = rows;
+            schedule = CommentSchedule(widget.comments, rows, widget.style);
+          }
+          return CustomPaint(
+            painter: _FramePainter(
+              schedule!,
+              frame,
+              widget.style.opacity,
+              painters,
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+class _FramePainter extends CustomPainter {
+  _FramePainter(this.schedule, this.frame, this.opacity, this.painters)
+    : super(repaint: frame);
+  final CommentSchedule schedule;
+  final ValueNotifier<int> frame;
+  final double opacity;
+  final Map<TimedComment, TextPainter> painters;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    final active = schedule.at(frame.value).toList();
+    painters.removeWhere((comment, painter) {
+      if (active.any((e) => e.comment == comment)) return false;
+      painter.dispose();
+      return true;
+    });
+    for (final entry in active) {
+      final c = entry.comment;
+      final scroll = c.mode == CommentMode.scroll;
+      final painter = painters.putIfAbsent(
+        c,
+        () => TextPainter(
+          text: TextSpan(
+            text: c.text,
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w600,
+              height: 1.24,
+              color: Color(0xff000000 | c.rgb).withValues(alpha: opacity),
+              shadows: [
+                Shadow(
+                  color: Colors.black.withValues(alpha: opacity),
+                  blurRadius: 3,
+                  offset: const Offset(1, 1),
+                ),
+              ],
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: scroll ? null : '…',
+        ),
+      );
+      painter.layout(maxWidth: scroll ? double.infinity : size.width);
+      final x = scroll
+          ? size.width -
+                entry.progress(frame.value) * (size.width + painter.width)
+          : (size.width - painter.width) / 2;
+      painter.paint(canvas, Offset(x, 6.0 + entry.row * 30));
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_FramePainter old) =>
+      old.schedule != schedule || old.opacity != opacity || old.frame != frame;
+}
