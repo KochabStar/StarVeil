@@ -29,8 +29,8 @@ void main() {
       final s = fixture(mode);
       final works = await s.lookup(
         '列车 & +',
-        read: (url) async {
-          expect(url.queryParameters['keyword'], '列车 & +');
+        read: (request) async {
+          expect(request.uri.queryParameters['keyword'], '列车 & +');
           return results;
         },
       );
@@ -44,8 +44,8 @@ void main() {
       expect(
         await lib.refresh(
           works.first,
-          read: (uri) async {
-            expect(uri.path, '/a');
+          read: (request) async {
+            expect(request.uri.path, '/a');
             return details;
           },
         ),
@@ -94,16 +94,16 @@ void main() {
     final src = fixture('api');
     final hit = (await src.lookup(
       '潮 汐',
-      read: (uri) async {
-        expect(uri.queryParameters['q'], '潮 汐');
+      read: (request) async {
+        expect(request.uri.queryParameters['q'], '潮 汐');
         return apiSearch;
       },
     )).single;
     expect(hit.work, 'bgm:37');
     final lines = await src.expand(
       hit,
-      read: (uri) async {
-        expect(uri.path, '/api/shows/train');
+      read: (request) async {
+        expect(request.uri.path, '/api/shows/train');
         return apiDetail;
       },
     );
@@ -133,8 +133,8 @@ void main() {
     final hit = (await s.lookup('a', read: (_) async => apiSearch)).single;
     final lanes = await s.expand(
       hit,
-      read: (uri) async {
-        expect(uri.path, '/series/train');
+      read: (request) async {
+        expect(request.uri.path, '/series/train');
         return details;
       },
     );
@@ -178,7 +178,7 @@ void main() {
   test('不支持的配置在安装前明确报错', () {
     final rule = fixture('xpath').data;
     for (final change in [
-      {'usePost': true},
+      {'usePost': true, 'searchURL': '/search/@keyword'},
       {'searchList': '//a['},
       {'chapterMode': 'js'},
       {
@@ -199,8 +199,8 @@ void main() {
     lib.install(s);
     final ref = Subject.parse({'id': 37, 'name': '潮汐列车'})!.reference;
     final pending = <Binding>[];
-    Future<String> read(Uri url) async =>
-        url.path == '/search' ? results : details;
+    Future<String> read(RuleRequest request) async =>
+        request.uri.path == '/search' ? results : details;
     final initial = await lib.findEpisodes(
       ref,
       read: read,
@@ -256,6 +256,8 @@ void main() {
     await tester.pumpWidget(StarVeil(lib));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('来源与设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('规则管理'));
     await tester.pumpAndSettle();
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('回退版本'), findsOneWidget);

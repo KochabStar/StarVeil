@@ -146,8 +146,8 @@ void main() {
     a.install(s);
     a.favorite(ref);
     a.setFollowing(ref, true);
-    Future<String> read(Uri url) async =>
-        url.path == '/search' ? results : details;
+    Future<String> read(RuleRequest request) async =>
+        request.uri.path == '/search' ? results : details;
     final hit = (await s.lookup('列车', read: read)).first;
     expect(await a.linkSeries(ref, hit, read: read), isTrue);
     final ep = a.episodes(ref).first.info;
@@ -258,6 +258,7 @@ void main() {
       }
 
       await tap(find.byTooltip('来源与设置'));
+      await tap(find.text('同步设置'));
       await tap(find.text('WebDAV 备份与恢复'));
       await tester.enterText(
         find.byType(TextField).first,

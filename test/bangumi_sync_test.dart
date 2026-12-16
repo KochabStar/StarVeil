@@ -404,6 +404,7 @@ void main() {
       }
 
       await tap(find.byTooltip('来源与设置'));
+      await tap(find.text('同步设置'));
       await tap(find.text('Bangumi 账号与同步'));
       expect(api.requests, isEmpty);
       await tester.enterText(find.byType(TextField), 'demo-credential');

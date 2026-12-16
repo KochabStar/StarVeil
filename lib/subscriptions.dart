@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'catalog.dart';
 import 'library.dart';
 import 'rule_debug_ui.dart';
+import 'rule_editor.dart';
 import 'theme.dart';
 
 class RepositoryRule {
@@ -39,13 +40,14 @@ class RepositoryRule {
   }
 }
 
-Future<void> previewSource(
+Future<bool> previewSource(
   BuildContext context,
   Library lib,
   Source source, {
   Uri? url,
 }) async {
   final original = lib.sources[source.id];
+  final repair = lib.incompatibleSources.containsKey(source.id);
   final same =
       original != null &&
       jsonEncode(source.data) == jsonEncode(original.data) &&
@@ -56,6 +58,8 @@ Future<void> previewSource(
       title: Text(
         same
             ? '已是当前版本'
+            : repair
+            ? '替换不兼容的规则？'
             : original == null
             ? '添加来源'
             : '替换已有来源？',
@@ -67,7 +71,10 @@ Future<void> previewSource(
           children: [
             Text(
               source.name,
-              style: const TextStyle(fontWeight: FontWeight.bold, color: mint),
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: context.mint,
+              ),
             ),
             Text(
               '${source.type} · ${source.rule == null ? '${source.items.length} 条资源' : '按需加载选集'}',
@@ -77,7 +84,7 @@ Future<void> previewSource(
                 '版本 ${original.data['version']} → ${source.data['version']}',
               ),
             if (url != null) Text('订阅自 ${url.host}'),
-            if (original != null &&
+            if ((original != null || repair) &&
                 url == null &&
                 lib.subscriptions.containsKey(source.id))
               const Text('本地替换会解除这条来源的订阅。'),
@@ -86,10 +93,32 @@ Future<void> previewSource(
             Text(source.domains.join('\n')),
             if (original != null &&
                 source.domains.difference(original.domains).isNotEmpty)
-              const Text('本次更新包含新域名，请核对。', style: TextStyle(color: mint)),
+              Text('本次更新包含新域名，请核对。', style: TextStyle(color: context.mint)),
             const SizedBox(height: 12),
-            if (source.rule != null)
-              const Text('支持 HTTPS 直链和静态视频标签。需要脚本或交互验证的播放页可能无法使用。'),
+            if (source.rule case final rule?) ...[
+              Text(
+                '搜索 · ${rule.searchMode.toUpperCase()} · ${rule.prepareSearch('example').summary}',
+              ),
+              Text(
+                '选集 · ${rule.delimited
+                    ? 'API 分隔字符串'
+                    : rule.chapterMode == 'api'
+                    ? 'API 嵌套数据'
+                    : rule.chapterMode.toUpperCase()} · ${rule.prepareChapters('example').summary}',
+              ),
+              Text(
+                rule.data['directMedia'] == true
+                    ? '播放 · 仅直链'
+                    : rule.pageBeforeApi
+                    ? '播放 · 播放页 → 同源 JSON 接口 · GET'
+                    : rule.playApi != null
+                    ? '播放 · JSON 接口 · ${rule.preparePlay('example', 'example').summary}'
+                    : rule.playJsonPath != null
+                    ? '播放 · 直链或页面内嵌 JSON'
+                    : '播放 · HTTPS 直链或静态视频标签',
+              ),
+              const Text('尚未访问站点。应用不执行网页脚本，也不处理登录或交互验证。'),
+            ],
             const Text('请仅使用可信且有权访问的来源。'),
           ],
         ),
@@ -106,14 +135,16 @@ Future<void> previewSource(
         if (!same)
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: Text(original == null ? '确认添加' : '确认替换'),
+            child: Text(original == null && !repair ? '确认添加' : '确认替换'),
           ),
       ],
     ),
   );
   if (ok == true && context.mounted && lib.sources[source.id] == original) {
     lib.install(source, subscription: url);
+    return true;
   }
+  return false;
 }
 
 class SourceManager extends StatefulWidget {
@@ -127,6 +158,18 @@ class _SourceManagerState extends State<SourceManager> {
   Library get lib => widget.lib;
   bool busy = false;
   String? error;
+  void edit({Source? source, Json? draft}) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RuleEditor(
+          initial: source,
+          draft: draft,
+          preview: (c, edited) => previewSource(c, lib, edited),
+        ),
+      ),
+    );
+  }
+
   Future<void> prompt() async {
     var value = '';
     final input = await showDialog<String>(
@@ -167,7 +210,7 @@ class _SourceManagerState extends State<SourceManager> {
     });
     try {
       var url = https(address);
-      var raw = await readRuleUrl(url);
+      var raw = await readRule(RuleRequest.get(url));
       if (!mounted) return;
       final doc = jsonDecode(raw);
       if (doc is List && expected == null) {
@@ -211,7 +254,7 @@ class _SourceManagerState extends State<SourceManager> {
         if (selection == null || !mounted) return;
         lib.rememberRepository(url);
         url = selection.uri;
-        raw = await readRuleUrl(url);
+        raw = await readRule(RuleRequest.get(url));
       }
       final source = Source.parse(raw);
       if (expected != null && source.id != expected) {
@@ -231,121 +274,160 @@ class _SourceManagerState extends State<SourceManager> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      for (final s in lib.sources.values) ...[
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(s.name),
-          subtitle: Text(
-            [
-              s.type,
-              if (s.search != null) '在线搜索',
-              if (s.items.isNotEmpty) '${s.items.length} 条资源',
-              ?lib.checks[s.id],
-            ].join(' · '),
+      ListTile(
+        onTap: busy ? null : prompt,
+        leading: const Icon(Icons.link),
+        title: const Text('添加订阅或仓库'),
+        subtitle: const Text('通过 HTTPS 地址更新规则'),
+        trailing: const Icon(Icons.chevron_right),
+      ),
+      const Divider(height: 1, indent: 56, endIndent: 16),
+      ListTile(
+        onTap: busy ? null : () => edit(),
+        leading: const Icon(Icons.edit_note),
+        title: const Text('新建或粘贴规则'),
+        subtitle: const Text('JSON 或 kazumi:// 链接'),
+        trailing: const Icon(Icons.chevron_right),
+      ),
+      if (busy) const LinearProgressIndicator(),
+      if (error != null)
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
-          value: !lib.disabled.contains(s.id),
-          onChanged: (v) => lib.enable(s.id, v),
         ),
-        Wrap(
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextButton.icon(
-              onPressed: busy ? null : () => showRuleDebug(context, s),
-              icon: const Icon(Icons.code),
-              label: const Text('规则调试'),
-            ),
-            TextButton.icon(
-              onPressed: busy || !lib.current(s)
-                  ? null
-                  : () => showRuleDebug(context, s, online: lib),
-              icon: const Icon(Icons.monitor_heart_outlined),
-              label: const Text('健康检测'),
-            ),
-            if (lib.subscriptions[s.id] case final url?)
-              TextButton.icon(
-                onPressed: busy
-                    ? null
-                    : () => fetch(url.toString(), expected: s.id),
-                icon: const Icon(Icons.refresh),
-                label: const Text('检查更新'),
+            for (final draft in lib.incompatibleSources.values)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(draft['name'] as String? ?? '旧版规则'),
+                subtitle: const Text('规则需修正 · 已暂停，点击编辑原文'),
+                trailing: const Icon(Icons.edit_outlined),
+                onTap: busy ? null : () => edit(draft: draft),
               ),
-            if (lib.backups.containsKey(s.id))
-              TextButton.icon(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        final ok = await showDialog<bool>(
-                          context: context,
-                          builder: (c) => AlertDialog(
-                            title: const Text('恢复上个版本？'),
-                            content: Text('${s.name} 将恢复到上一次替换前的配置。'),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(c),
-                                child: const Text('取消'),
-                              ),
-                              FilledButton(
-                                onPressed: () => Navigator.pop(c, true),
-                                child: const Text('恢复'),
-                              ),
-                            ],
+            for (final s in lib.sources.values) ...[
+              const Divider(height: 1),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(s.name),
+                subtitle: Text(
+                  [
+                    s.type,
+                    if (s.search != null) '在线搜索',
+                    if (s.items.isNotEmpty) '${s.items.length} 条资源',
+                    ?lib.checks[s.id],
+                  ].join(' · '),
+                ),
+                value: !lib.disabled.contains(s.id),
+                onChanged: (v) => lib.enable(s.id, v),
+              ),
+              Wrap(
+                children: [
+                  TextButton.icon(
+                    onPressed: busy ? null : () => showRuleDebug(context, s),
+                    icon: const Icon(Icons.code),
+                    label: const Text('规则调试'),
+                  ),
+                  TextButton.icon(
+                    onPressed: busy || !lib.current(s)
+                        ? null
+                        : () => showRuleDebug(context, s, online: lib),
+                    icon: const Icon(Icons.monitor_heart_outlined),
+                    label: const Text('健康检测'),
+                  ),
+                  IconButton(
+                    tooltip: '编辑与分享规则',
+                    onPressed: busy ? null : () => edit(source: s),
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
+                  if (lib.subscriptions[s.id] case final url?)
+                    TextButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => fetch(url.toString(), expected: s.id),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('检查更新'),
+                    ),
+                  if (lib.backups.containsKey(s.id))
+                    TextButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (c) => AlertDialog(
+                                  title: const Text('恢复上个版本？'),
+                                  content: Text('${s.name} 将恢复到上一次替换前的配置。'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(c),
+                                      child: const Text('取消'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(c, true),
+                                      child: const Text('恢复'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok != true || !mounted) return;
+                              try {
+                                lib.rollback(s.id);
+                              } on FormatException {
+                                setState(() => error = '上一版本不兼容，已保留当前规则');
+                              }
+                            },
+                      icon: const Icon(Icons.restore),
+                      label: const Text('回退版本'),
+                    ),
+                ],
+              ),
+              if (lib.health[s.id] case final health?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    health.summary,
+                    style: TextStyle(color: context.muted),
+                  ),
+                ),
+            ],
+            for (final entry in lib.subscriptions.entries)
+              if (!lib.sources.containsKey(entry.key))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('待安装订阅 · ${entry.key}'),
+                  subtitle: Text(entry.value.host),
+                  trailing: TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => fetch(
+                            entry.value.toString(),
+                            expected: entry.key,
                           ),
-                        );
-                        if (ok == true && mounted) lib.rollback(s.id);
-                      },
-                icon: const Icon(Icons.restore),
-                label: const Text('回退版本'),
+                    child: const Text('读取规则'),
+                  ),
+                ),
+            if (lib.repositories.isNotEmpty) const Section('规则仓库'),
+            for (final url in lib.repositories)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(url.host),
+                subtitle: Text(
+                  url.path,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy ? null : () => fetch(url.toString()),
               ),
           ],
         ),
-        if (lib.health[s.id] case final health?)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(health.summary, style: const TextStyle(color: muted)),
-          ),
-      ],
-      for (final entry in lib.subscriptions.entries)
-        if (!lib.sources.containsKey(entry.key))
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text('待安装订阅 · ${entry.key}'),
-            subtitle: Text(entry.value.host),
-            trailing: TextButton(
-              onPressed: busy
-                  ? null
-                  : () => fetch(entry.value.toString(), expected: entry.key),
-              child: const Text('读取规则'),
-            ),
-          ),
-      if (lib.sources.isEmpty)
-        const Text(
-          '导入本地规则或添加 HTTPS 订阅。也可直接打开本机视频。',
-          style: TextStyle(color: muted),
-        ),
-      if (lib.repositories.isNotEmpty) const Section('规则仓库'),
-      for (final url in lib.repositories)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(url.host),
-          subtitle: Text(
-            url.path,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: busy ? null : () => fetch(url.toString()),
-        ),
-      const SizedBox(height: 12),
-      if (busy) const LinearProgressIndicator(),
-      if (error != null)
-        Text(
-          error!,
-          style: TextStyle(color: Theme.of(context).colorScheme.error),
-        ),
-      const SizedBox(height: 8),
-      OutlinedButton.icon(
-        onPressed: busy ? null : prompt,
-        icon: const Icon(Icons.link),
-        label: const Text('添加订阅或仓库'),
       ),
     ],
   );

@@ -129,7 +129,11 @@ void main() {
       final q = lib.downloads;
       final t = q.add(a);
       expect(q.add(a), same(t));
+      lib.setCacheComments(false);
       final t2 = q.add(b);
+      expect(t2.line.comments, isEmpty);
+      expect(b.comments, isNotEmpty);
+      expect(t.line.comments, isNotEmpty);
       expect(t2.status, TaskStatus.waiting);
       await settled(q, t2);
       expect(requested, ['/a.mp4', '/a.srt', '/b.mp4']);

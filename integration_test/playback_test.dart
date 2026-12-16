@@ -7,9 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/catalog.dart';
+import 'package:starveil/downloads.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 import 'package:starveil/player.dart';
+
+import '../test/support/rule_http.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -68,6 +71,75 @@ void main() {
     expect(find.text('继续观看'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     library.dispose();
+  });
+
+  testWidgets('样例规则通过表单检索、页面与接口解析，下载后停用来源仍能播放', (tester) async {
+    final media = File(const String.fromEnvironment('SAMPLE'));
+    final dir = await media.parent.createTemp('rule-playback-');
+    addTearDown(() => dir.delete(recursive: true));
+    final lib = Library(sqlite3.openInMemory(), downloadDir: dir);
+    addTearDown(lib.dispose);
+    final source = Source.parse(
+      await rootBundle.loadString('examples/play-page.json'),
+    );
+    final requests = <String>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      final path = req.uri.path;
+      requests.add('${req.method} $path');
+      await req.drain<void>();
+      final res = req.response;
+      if (path == '/movie.mp4') {
+        res.headers.contentType = ContentType.parse('video/mp4');
+        res.contentLength = await media.length();
+        await media.openRead().pipe(res);
+        return;
+      }
+      res.write(switch (path) {
+        '/search' =>
+          '<article class="work"><h3><a href="/show">demo</a></h3></article>',
+        '/show' =>
+          '<ul class="episodes"><li><a href="/watch/1">01</a></li></ul>',
+        '/watch/1' => '<div id="player" data-api="/api/play/1"></div>',
+        '/api/play/1' => '{"data":{"stream":"/movie.mp4"}}',
+        _ => fail('非预期请求'),
+      });
+      await res.close();
+    });
+    final episode = await HttpOverrides.runWithHttpOverrides(() async {
+      lib.install(source);
+      final hit = (await lib.searchSource(source, 'demo')).single;
+      expect(await lib.refresh(hit), isTrue);
+      final task = lib.downloads.add(lib.episodes(hit).single.info);
+      for (var i = 0; i < 100 && lib.downloads.busy(task); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(task.status, TaskStatus.complete, reason: task.error);
+      expect(task.received, await media.length());
+      lib.enable(source.id, false);
+      return lib.episodes(hit).single;
+    }, LocalRuleHttp(server.port));
+    expect(episode.lines.single.offline, isTrue);
+    expect(requests, [
+      'POST /search',
+      'GET /show',
+      'GET /watch/1',
+      'GET /api/play/1',
+      'GET /movie.mp4',
+    ]);
+    await tester.pumpWidget(MaterialApp(home: PlayerPage(lib, episode)));
+    for (var i = 0; i < 75 && find.byTooltip('暂停').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.byTooltip('暂停'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1200));
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(lib.resume()!.position, greaterThan(Duration.zero));
+    expect(lib.resume()!.line.offline, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 400));
   });
 
   const hls = String.fromEnvironment('HLS');

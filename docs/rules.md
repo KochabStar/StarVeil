@@ -1,16 +1,24 @@
 # StarVeil 规则与订阅使用指南
 
-[返回工程说明](../README.md) · [XPath 示例](../examples/xpath.json) · [CSS 示例](../examples/css.json) · [API 示例](../examples/api.json) · [原生 JSON v1 示例](../examples/source.json)
+[返回工程说明](../README.md) · [XPath 示例](../examples/xpath.json) · [CSS 示例](../examples/css.json) · [API 示例](../examples/api.json) · [播放接口示例](../examples/play-api.json) · [播放页示例](../examples/play-page.json) · [原生 JSON v1 示例](../examples/source.json)
 
 ## 1. 从添加来源到播放
 
-1. 进入首页右上角的「来源与设置」。本地 JSON 选择「导入规则文件」。单条在线 JSON 或仓库索引选择「添加订阅或仓库」。
+1. 进入「我的 → 规则设置」或顶栏「设置 → 规则管理」。本地 JSON 选择「导入规则文件」。单条在线 JSON 或仓库索引选择「添加订阅或仓库」。
 2. 如果读取的是仓库，点选一条规则，或选择「仅保存仓库」以后再选。预览名称、版本、请求域名和解析模式，确认后添加。相同名称的选择器规则使用同一个来源 ID，替换前请核对域名。
 3. 进入「搜索」，关闭「仅搜索本机记录」，输入标题并提交。目录规则先返回作品，进入详情点「加载分集」再读取选集页面。原生 JSON v1 直接提供分集。
 4. 从 Bangumi 资料页进入时，点「查找播放来源」。相同 Bangumi ID 的结果直接加载。没有 ID 的目录条目列在「未标注 Bangumi ID · 请核对」，核对标题和季度后点「关联并加载」。加载成功才记住关联，以后可在同一页面解除。显式提供其他 Bangumi ID 的结果不会按同名合并。
 5. 选择正片或特别篇。缺少明确编号的条目进入「待核对与人工关联」。播放页可手动切换线路。两条不同资源需要相同且非空的 `cut` 才允许自动换线，`cut` 应表示时间轴一致的剪辑版本。
 
+**不用安装规则就能试跑。** 在「我的 → 规则设置 → 新建或粘贴规则」的空白编辑器中选「播放接口示例」或「播放页示例」，点「校验并预览 → 离线调试 → 载入示例 → 运行三步」。前者演示 JSON 搜索、表单选集和播放接口，后者演示从 HTML 页面读取同源接口。运行后可查看匹配次数，返回并取消即可。
+
 示例中的 `example.org` 域名仅用于说明格式。导入它们可查看规则预览，不能直接观看。实际使用时只填入你有权访问的来源。
+
+### 粘贴、编辑和分享
+
+「新建或粘贴规则」接受单条 JSON、JSON 数组或多条 `kazumi://` 链接。总输入上限 2 MiB，一次最多 100 条。长链接可以折行，批量预览会拒绝重复标识。每条都需要确认才会安装，取消不影响已经确认的条目。
+
+点已安装来源旁的编辑图标可以修改 JSON。修改来源标识会作为另一个来源预览，本地替换已订阅来源会解除原订阅。复制按钮只复制已安装版本，不包括编辑草稿。普通 XPath 或 API 规则复制为 `kazumi://` 链接，含 StarVeil 播放选择器或播放接口扩展的规则、CSS 和原生 JSON v1 复制为 JSON。链接是 Base64 编码的完整配置，分享前请核对私人地址或临时参数。应用不会自动读剪贴板或接管系统链接。
 
 ## 2. 订阅和仓库
 
@@ -27,14 +35,16 @@
 
 「检查更新」会读取已订阅的单条规则并预览变化。替换配置时保留停用状态，并在 SQLite 事务中保存旧配置与订阅地址。解析、校验失败或取消确认时继续使用当前配置。「回退版本」只保留一个历史版本。更新由用户手动发起，当前没有定时任务、仓库签名或自动批量更新。订阅 URL 和配置保存在本机，请勿填写带私密凭据的链接。
 
+如果旧版保存的配置未通过当前校验，片库仍可打开。规则管理将该来源标为「规则需修正」，暂停查询。点击它可编辑原文，修正后保持来源标识不变并确认替换。取消会保留原记录。回退到不兼容的版本时会保留当前配置。
+
 ## 3. 支持哪些规则
 
 | 环节 | 支持范围 | 限制 |
 |---|---|---|
-| 请求 | HTTPS GET，UTF-8，单次 12 秒，最多 2 MiB | 不跟随规则请求重定向。POST、自定义鉴权请求头、交互验证与脚本执行未支持 |
+| 请求 | HTTPS GET、表单或 JSON POST，UTF-8，单次 12 秒，响应最多 2 MiB | 不跟随重定向，不接受账号、Cookie 和鉴权请求头，不执行脚本或处理交互验证 |
 | 搜索 | XPath、CSS、JSON API，关键词变量 `@keyword` | 根据搜索结果提取标题和条目来源，最多处理前 100 条，暂不翻页 |
-| 选集 | XPath、CSS、嵌套 JSON，可与搜索模式混合使用 | 处理前 40 个线路分组。未实现 `delimited` 分隔字符串格式 |
-| 播放 | HTTPS 直链，或静态 HTML 中的 `video[src]`、`video source[src]` | 不执行网页脚本，不支持依赖 WebView、登录会话或动态解析的播放器。导入成功只说明配置可以读取 |
+| 选集 | XPath、CSS、嵌套 JSON 或 `delimited` 分隔字符串，可与搜索模式混合使用 | 处理前 40 个线路分组，分隔字符串最多检查 4096 个分集条目 |
+| 播放 | HTTPS 直链、视频标签、页面内嵌 JSON、播放接口、页面指定的同源 JSON 接口 | 需要 JavaScript 运行、登录会话或浏览器交互的页面仍不支持。播放解析最多请求一次页面和一次接口 |
 | 播放反馈 | 各来源上次搜索是否成功、耗时、手动重试、同版线路回退 | 状态来自本次运行中的实际请求，不代表长期可用率 |
 
 ### HTML 搜索与选集
@@ -49,7 +59,10 @@
 | `chapterRoads` | 选择线路分组，省略时视为一个分组 |
 | `chapterResult` | 在各自分组内读取每集链接的文本和 `href` |
 | `bangumiPath` | 可选扩展，读取元素 `data-bangumi` 或 XPath 属性节点的值 |
-| `playSelector` | 可选 CSS 选择器，在静态播放页中提取媒体元素的 `src` |
+| `usePost` | HTML 搜索设为 `true` 时把 `searchURL` 的查询字段移入表单，保留重复字段 |
+| `playSelector` | 播放页 CSS 选择器，默认查找视频的 `src`，未找到时尝试 `data-src` |
+| `playAttribute` | 配合自定义选择器读取 `src`、`href`、`content` 或 `data-*` 属性 |
+| `playJsonPath` | 配合自定义选择器，从选中的文本或属性里的 JSON 提取地址 |
 
 `.` 表示当前节点。条目内部以 `//` 开头的 XPath 按当前容器相对求值。支持常见节点、属性、索引、`contains()` 等选择器和 `@class*='片段'` 简写。HTML 先按 HTML5 解析，再转换为节点树，实际结构可能与浏览器脚本运行后不同。
 
@@ -75,6 +88,17 @@
 
 预期得到第 1 集两条线路、第 2 集一条线路、特别篇一条和一个待核对条目。`37` 是本地测试用数字，不表示示例作品的真实条目编号。
 
+### API 请求
+
+`searchApiConfig.request`、`chapterApiConfig.request` 和 `playApiConfig.request` 使用相同结构。搜索可用 `@keyword`，选集可用 `@source`，播放可用 `@source` 和 `@episodeUrl`。变量放在值中，域名固定。相对请求地址以 `baseURL` 为基准。导入预览列出目标域名、方法、请求体格式和自定义请求头名称。
+
+| 字段 | 格式 |
+|---|---|
+| `method`、`url` | 方法默认 GET，也可用 POST。地址必填 |
+| `query` | 追加到 URL 的字段对象，同名字段覆盖 URL 原值。数组编码为重复字段 |
+| `bodyType`、`body` | 默认 `none` 且无请求体。POST 可选 `json`，按原结构保留数字、布尔和数组，或选 `form`，传字段对象 |
+| `headers` | 仅允许固定的 `Accept`、`Accept-Language`、`User-Agent` 和与请求体匹配的 `Content-Type`。自动生成 JSON 和表单的内容类型。请求头不会转发给媒体服务器 |
+
 ### JSON API 与混合解析
 
 `searchMode: api` 使用 `searchApiConfig` 中的 `request`、`listPath`、`namePath`、`sourcePath`。`sourceTemplate` 可以将 `@source` 展开为详情地址，便于配合 XPath 选集。可选的 `bangumiPath` 在当前搜索条目中读取数字 ID。
@@ -83,13 +107,60 @@
 
 JSONPath 支持 `$`、`.field`、`['带点的键']`、`[0]` 和 `[*]`。不支持递归、切片、过滤表达式及求值函数。`directMedia: true` 可标明选集结果已经是无常见视频后缀的媒体直链。对于 HTML 页面，请保持该选项关闭。
 
+### 分隔字符串选集
+
+把 [API 示例](../examples/api.json) 中的 `chapterApiConfig` 替换为以下配置，使用「规则调试 → 载入示例」可以离线试跑。
+
+```json
+{
+  "request": {"url": "https://media.example.org/api/shows/@source"},
+  "format": "delimited",
+  "roadNamesPath": "$.names",
+  "roadEpisodesPath": "$.episodes",
+  "roadSeparator": "$$$",
+  "episodeSeparator": "#",
+  "fieldSeparator": "$"
+}
+```
+
+响应示例为 `{"names":"A$$$B","episodes":"01$/watch/1#02$/2.mp4$$$01$/1-b.mp4"}`。三个分隔符可省略，默认值如上，必须非空且互不相同。每项按第一个字段分隔符拆开，空线路、损坏条目不会改变模板的原始下标。缺少标题时进入待核对分组。也可以配置 `episodePage` 生成地址。
+
+### 播放地址怎么取
+
+常见媒体后缀（如 MP4、M3U8）和 `directMedia: true` 会直接交给播放器，不额外请求页面。其余分集可按下面的方式配置。以下播放字段是 StarVeil 扩展，放在规则顶层。播放、预加载和下载使用同一套解析逻辑，解析出的临时媒体地址不存入历史。
+
+**页面内嵌数据。** 页面提供 `<script id="player" type="application/json">{"streams":[{"src":"/1.m3u8"}]}</script>` 时，可以使用以下配置。
+
+```json
+{
+  "playSelector": "script#player",
+  "playJsonPath": "$.streams[0].src"
+}
+```
+
+选择器默认读取节点文本。如果数据在属性中，另设 `playAttribute`。允许单条 `var player = {...};`、`let`、`const` 或 `window.player = {...};` 赋值，右侧必须是完整的 JSON 对象或数组。函数、表达式或多条脚本不会执行。只读取普通视频标签时可直接省略上面的配置。
+
+**固定播放接口。** [播放接口示例](../examples/play-api.json)用查询字段把分集页完整地址 `@episodeUrl` 和条目标识 `@source` 交给已声明的接口。请在预览中确认接收方。接口响应为 `{"data":{"stream":"/1.m3u8"}}` 时，使用 `playApiConfig.urlPath` 值 `$.data.stream`。如果分集地址自身就返回 JSON，可以只填 `urlPath`，省略 `request` 和 `playSelector`。
+
+**页面指定接口。** [播放页示例](../examples/play-page.json)先从 `<div id="player" data-api="/api/play/1"></div>` 读取接口地址，再发一次同源 GET。此模式不填 `playApiConfig.request`。离线调试分别填写播放页 HTML 和播放接口 JSON。
+
+```json
+{
+  "playSelector": "#player[data-api]",
+  "playAttribute": "data-api",
+  "playApiConfig": {"urlPath": "$.data.stream"}
+}
+```
+
+相对地址以提供该地址的页面或接口为基准。只接受不含账号信息的 HTTPS 地址。若接口跳转、返回非 JSON 或找不到媒体字段，可在「播放方案」中查看失败原因和匹配次数。
+
 <a id="rule-debug"></a>
 
 ## 4. 规则调试与健康检测
 
 ### 离线试跑
 
-在「来源与设置」的来源下选择「规则调试」。首次导入或替换订阅时，也可以在确认窗口里点「离线调试」，退出后再决定是否安装。停用的来源仍可离线试跑。
+在「规则管理」的来源下选择「规则调试」。首次导入或替换订阅时，也可以在确认窗口里点「离线调试」，退出后再决定是否安装。停用的来源仍可离线试跑。
 
 1. 使用「载入示例」试跑项目附带的 XPath、CSS 或 API 示例规则。调试自己的规则时，请粘贴与其选择器匹配的 HTML 或 JSON 响应，每个样本最多 2 MB。原生 JSON v1 在线搜索使用分集数组。没有搜索接口的静态目录直接使用已导入的条目。
 2. 点「运行三步」依次执行搜索、分集和播放方案解析。默认使用首部作品的首条资源。也可以分步执行，通过「切换」按序号选其他作品或资源。直链无需填写播放页样本。
@@ -106,6 +177,6 @@ JSONPath 支持 `$`、`.field`、`['带点的键']`、`[0]` 和 `[*]`。不支�
 
 ## 5. 验证与参考
 
-运行 `flutter test --no-pub test/rules_test.dart test/rule_debug_test.dart` 检查规则解析、关联、仓库、更新、回退、停用、调试与检测行为。测试使用本地构造的 HTML、JSON 和注入的请求响应，不依赖第三方播放站点。
+运行 `flutter test --no-pub test/rules_test.dart test/rule_debug_test.dart test/rule_request_test.dart test/rule_transport_test.dart` 检查规则解析、关联、仓库、更新、回退、停用、调试与检测行为。测试使用本地构造的 HTML、JSON、注入响应和回环 HTTP 服务器，不依赖第三方播放站点。
 
 规则字段参考 [Kazumi XPath 文档](https://kazumi.app/docs/rules/develop-rules/)、[API 文档](https://kazumi.app/docs/rules/develop-api-rules/) 与 [KazumiRules 仓库](https://github.com/Predidit/KazumiRules)。本客户端只实现上述子集，不保证兼容所有第三方规则。

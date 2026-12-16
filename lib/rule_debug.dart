@@ -108,8 +108,13 @@ String _failure(RuleStep step, Object error) {
         return '需要不含账号信息的 HTTPS 地址';
       case '选集规则未找到有效的 HTTPS 分集':
         return '未提取到分集，请检查分组、集名和链接字段';
-      case '播放页无静态视频，暂不支持动态播放器':
-        return '没有静态视频地址，请检查 playSelector 或页面是否依赖脚本';
+      case '播放页未匹配到视频或播放器配置':
+        return '请检查 playSelector、播放属性或页面是否依赖脚本';
+      case '播放器配置不是有效的 JSON':
+      case '播放器配置未匹配到媒体地址':
+      case '播放地址无效或指向原页面':
+      case '播放页提供的接口必须与页面同源':
+        return error.message;
       case '缺少样本':
         return '请填写本步骤的响应样本';
       case '缺少关键词':
@@ -138,7 +143,7 @@ class RuleDebugger extends ChangeNotifier {
     this.source, {
     required bool Function() this._allowed,
     required void Function(StepResult, int) this._record,
-    ReadUrl this._read = readRuleUrl,
+    ReadRule this._read = readRule,
     MediaHead? head,
   }) : _head = head ?? _readHead;
 
@@ -146,7 +151,7 @@ class RuleDebugger extends ChangeNotifier {
   Source? _trial;
   Source get _active => _trial ?? source;
   bool get modified => _trial != null;
-  final ReadUrl? _read;
+  final ReadRule? _read;
   final MediaHead? _head;
   final bool Function()? _allowed;
   final void Function(StepResult, int)? _record;
@@ -212,7 +217,13 @@ class RuleDebugger extends ChangeNotifier {
     final rule = _active.rule;
     if (online || rule == null || step == RuleStep.media) return {};
     if (step == RuleStep.resolve) {
-      return {'playSelector': rule.playSelector};
+      if (rule.data['directMedia'] == true) return {};
+      return {
+        if (rule.playApi == null || rule.pageBeforeApi)
+          'playSelector': rule.playSelector,
+        'playJsonPath': ?rule.playJsonPath,
+        if (rule.playApi case final config?) 'urlPath': config['urlPath'],
+      };
     }
     final search = step == RuleStep.search;
     final config = search ? rule.searchConfig : rule.chapterConfig;
@@ -238,10 +249,13 @@ class RuleDebugger extends ChangeNotifier {
     };
     for (final change in changes.entries) {
       final value = change.value.trim();
+      final Json target = change.key == 'urlPath'
+          ? data['playApiConfig']
+          : config;
       if (value.isEmpty) {
-        config.remove(change.key);
+        target.remove(change.key);
       } else {
-        config[change.key] = value;
+        target[change.key] = value;
       }
     }
     _trial = Source.parse(jsonEncode(data));
@@ -257,6 +271,7 @@ class RuleDebugger extends ChangeNotifier {
     RuleStep step, {
     String keyword = '',
     Map<RuleStep, String> samples = const {},
+    String? playPageSample,
     bool throughResolve = false,
   }) async {
     if (!ready(step)) return;
@@ -276,6 +291,7 @@ class RuleDebugger extends ChangeNotifier {
           step,
           keyword.trim(),
           samples[step],
+          playPageSample,
           check,
         );
         check();
@@ -302,6 +318,7 @@ class RuleDebugger extends ChangeNotifier {
     RuleStep step,
     String keyword,
     String? sample,
+    String? playPageSample,
     VoidCallback check,
   ) async {
     final time = Stopwatch()..start();
@@ -316,11 +333,15 @@ class RuleDebugger extends ChangeNotifier {
     );
     var requested = false;
 
-    Future<String> read(Uri uri) async {
+    Future<String> read(RuleRequest request) async {
       check();
+      final firstPage =
+          step == RuleStep.resolve &&
+          !requested &&
+          _active.rule?.pageBeforeApi == true;
       requested = true;
-      if (_read == null) return _sample(sample);
-      final body = await _read(uri);
+      if (_read == null) return _sample(firstPage ? playPageSample : sample);
+      final body = await _read(request);
       check();
       return body;
     }
@@ -376,7 +397,15 @@ class RuleDebugger extends ChangeNotifier {
           _media = https(url);
           return result(
             CheckState.passed,
-            requested ? '静态播放页已解析 · HTTPS' : 'HTTPS 直链格式通过',
+            !requested
+                ? 'HTTPS 直链格式通过'
+                : _active.rule?.pageBeforeApi == true
+                ? '播放页与同源接口已解析 · HTTPS'
+                : matches.containsKey('urlPath')
+                ? '播放接口已解析 · HTTPS'
+                : matches.containsKey('playJsonPath')
+                ? '页面内嵌 JSON 已解析 · HTTPS'
+                : '静态播放页已解析 · HTTPS',
           );
         case RuleStep.media:
           final status = await _head!(_media!);

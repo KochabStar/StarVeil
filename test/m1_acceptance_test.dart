@@ -21,7 +21,7 @@ class _TestLibrary extends Library {
   Future<List<Binding>> searchSource(
     Source s,
     String query, {
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
   }) => super.searchSource(
     s,
     query,

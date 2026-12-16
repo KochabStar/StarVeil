@@ -44,7 +44,7 @@ class _ReminderButton extends StatelessWidget {
       follow.notify
           ? Icons.notifications_active_outlined
           : Icons.notifications_off_outlined,
-      color: follow.notify ? mint : muted,
+      color: follow.notify ? context.mint : context.muted,
     ),
     onPressed: () => lib.setNotifications(follow.id, !follow.notify),
   );
@@ -75,7 +75,7 @@ class FollowCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
-        color: panel,
+        color: context.panel,
         borderRadius: BorderRadius.circular(16),
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -98,13 +98,16 @@ class FollowCard extends StatelessWidget {
                       else
                         work.sourceName,
                     ].join(' · '),
-                    style: const TextStyle(fontSize: 12, color: muted),
+                    style: TextStyle(fontSize: 12, color: context.muted),
                   ),
                   if (news.isNotEmpty)
-                    Text(news.join(' · '), style: const TextStyle(color: mint)),
+                    Text(
+                      news.join(' · '),
+                      style: TextStyle(color: context.mint),
+                    ),
                   Text(
                     progress.join(' · '),
-                    style: const TextStyle(color: muted),
+                    style: TextStyle(color: context.muted),
                   ),
                 ],
               ),

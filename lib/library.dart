@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'downloads.dart';
+import 'enhancement.dart';
 import 'playback_options.dart';
 import 'rule_debug.dart';
 
@@ -43,6 +44,7 @@ class Library extends ChangeNotifier {
     this.db, {
     PublicRequest? bangumiRequest,
     this._accountRequest,
+    this.shaderDirectory,
     Directory? downloadDir,
     bool allowLoopback = false,
   }) : bangumi = Bangumi(db, request: bangumiRequest) {
@@ -55,6 +57,7 @@ class Library extends ChangeNotifier {
       downloadDir,
       _resolveDownload,
       allowLoopback: allowLoopback,
+      cacheComments: cacheComments,
     );
     downloads.addListener(_downloadChanged);
     _copyCount = downloads.copies.length;
@@ -92,6 +95,24 @@ class Library extends ChangeNotifier {
       switch (row['category']) {
         case 'video':
           videos[id] = Binding.local(id, value);
+        case 'device':
+          if (id == 'upscale') upscale = UpscaleMode.parse(value);
+          if (id == 'hardwareDecode') hardwareDecode = value != false;
+          if (id == 'cacheComments') cacheComments = value != false;
+          if (id == 'dark') dark.value = value != false;
+          if (id == 'largePosters') largePosters = value == true;
+          if (id == 'startTab' &&
+              value is int &&
+              value >= 0 &&
+              value < tabLabels.length) {
+            startTab = value;
+          }
+          if (id == 'seekSeconds' &&
+              value is int &&
+              seekChoices.contains(value)) {
+            seekSeconds = value;
+          }
+          if (id == 'playback') defaults = PlaybackOptions.fromJson(value);
         case 'playbackOptions':
           playbackOptions[id] = PlaybackOptions.fromJson(value);
         case 'danmakuStyle':
@@ -103,7 +124,12 @@ class Library extends ChangeNotifier {
             value['episode'],
           );
         case 'source':
-          sources[id] = Source.parse(row['data']);
+          // 旧规则可能不满足新版校验。保留原文供修正，不影响其余片库。
+          try {
+            sources[id] = Source.parse(row['data']);
+          } on FormatException {
+            incompatibleSources[id] = value;
+          }
         case 'seriesLink':
           seriesLinks[id] = value;
         case 'subscription':
@@ -130,7 +156,68 @@ class Library extends ChangeNotifier {
 
   int _copyCount = 0;
   late final DownloadQueue downloads;
+  final Directory? shaderDirectory;
+  UpscaleMode upscale = UpscaleMode.off;
+  bool hardwareDecode = true, cacheComments = true, largePosters = false;
+  static const tabLabels = ['首页', '搜索', '片库', '我的'];
+  final dark = ValueNotifier(true);
+
+  void setDark(bool enabled) {
+    _write('device', 'dark', enabled);
+    dark.value = enabled;
+  }
+
+  static const seekChoices = [5, 10, 15, 30];
+  int startTab = 0, seekSeconds = 10;
+
+  void setStartTab(int tab) {
+    _write('device', 'startTab', tab);
+    startTab = tab;
+    notifyListeners();
+  }
+
+  void setLargePosters(bool large) {
+    _write('device', 'largePosters', large);
+    largePosters = large;
+    notifyListeners();
+  }
+
+  void setCacheComments(bool enabled) {
+    _write('device', 'cacheComments', enabled);
+    downloads.cacheComments = cacheComments = enabled;
+    notifyListeners();
+  }
+
+  void setSeekSeconds(int seconds) {
+    _write('device', 'seekSeconds', seconds);
+    seekSeconds = seconds;
+    notifyListeners();
+  }
+
+  PlaybackOptions defaults = const PlaybackOptions();
   final playbackOptions = <String, PlaybackOptions>{};
+
+  void setUpscale(UpscaleMode mode) {
+    _write('device', 'upscale', mode.name);
+    upscale = mode;
+    notifyListeners();
+  }
+
+  void setHardwareDecode(bool enabled) {
+    _write('device', 'hardwareDecode', enabled);
+    hardwareDecode = enabled;
+    notifyListeners();
+  }
+
+  void setDefaults(PlaybackOptions options) {
+    _write('device', 'playback', options.data);
+    defaults = options;
+    notifyListeners();
+  }
+
+  PlaybackOptions optionsFor(String group) =>
+      playbackOptions[group] ?? defaults;
+
   void setPlaybackOptions(String group, PlaybackOptions options) {
     if (private) return;
     playbackOptions[group] = options;
@@ -148,8 +235,21 @@ class Library extends ChangeNotifier {
   Future<String> address(Binding b) async {
     if (b.local || b.offline) return Uri.file(b.url).toString();
     if (disabled.contains(b.source)) throw const FormatException('来源已停用');
-    final rule = sources[b.source]?.rule;
-    return rule == null ? b.url : await rule.resolve(b, readRuleUrl);
+    if (incompatibleSources.containsKey(b.source)) {
+      throw const FormatException('请先在规则设置中修正此来源');
+    }
+    final source = sources[b.source];
+    if (source == null || source.rule == null) return b.url;
+    void checkSourceVersion() {
+      if (!current(source)) throw const FormatException('来源已更改，请重新选择线路');
+    }
+
+    final address = await source.rule!.resolve(b, (request) {
+      checkSourceVersion();
+      return readRule(request);
+    });
+    checkSourceVersion();
+    return address;
   }
 
   Future<Binding> _resolveDownload(Binding ref) async {
@@ -218,6 +318,7 @@ class Library extends ChangeNotifier {
   }
 
   final sources = <String, Source>{};
+  final incompatibleSources = <String, Json>{};
   final disabled = <String>{};
   final seriesLinks = <String, Json>{};
   final subscriptions = <String, Uri>{};
@@ -322,6 +423,7 @@ class Library extends ChangeNotifier {
     checks.remove(id);
     _checkTickets.remove(id);
     health.remove(id);
+    incompatibleSources.remove(id);
     sources[id] = source;
     if (current(source)) _observeEpisodes(source.items);
     notifyListeners();
@@ -340,7 +442,7 @@ class Library extends ChangeNotifier {
 
   RuleDebugger checkSource(
     Source source, {
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
     MediaHead? head,
   }) {
     final ticket = Object();
@@ -362,7 +464,7 @@ class Library extends ChangeNotifier {
   Future<List<Binding>> searchSource(
     Source s,
     String query, {
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
   }) async {
     if (!current(s)) return [];
     final time = Stopwatch()..start();
@@ -629,7 +731,7 @@ class Library extends ChangeNotifier {
   Future<bool> linkSeries(
     Binding ref,
     Binding entry, {
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
   }) async {
     final source = sources[entry.source];
     if (source == null ||
@@ -669,7 +771,7 @@ class Library extends ChangeNotifier {
   Future<({int matched, int failures})> findEpisodes(
     Binding ref, {
     Future<List<Binding>> Function(Source, String)? lookup,
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
     void Function(Binding)? onCandidate,
   }) async {
     if (!ref.work.startsWith('bgm:')) return (matched: 0, failures: 0);
@@ -719,7 +821,7 @@ class Library extends ChangeNotifier {
   }
 
   // 搜索所得的目录条目只在选中后请求分集，不能直接交给播放器。
-  Future<bool> refresh(Binding ref, {ReadUrl read = readRuleUrl}) async {
+  Future<bool> refresh(Binding ref, {ReadRule read = readRule}) async {
     final source = sources[ref.source];
     if (source == null || source.search == null || !current(source)) {
       return false;
@@ -806,6 +908,7 @@ class Library extends ChangeNotifier {
     _account?.close();
     _account = null;
     _scheduleTimer?.cancel();
+    dark.dispose();
     downloads.dispose();
     bangumi.close();
     db.close();

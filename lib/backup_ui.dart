@@ -117,7 +117,7 @@ class _BackupPageState extends State<BackupPage> {
         padding: const EdgeInsets.symmetric(vertical: 3),
         child: Text(
           '${backupCategories[e.key]} · ${e.value} 条',
-          style: const TextStyle(color: mint),
+          style: TextStyle(color: context.mint),
         ),
       );
     }
@@ -199,9 +199,9 @@ class _BackupPageState extends State<BackupPage> {
                 decoration: const InputDecoration(labelText: '密码或应用专用密码'),
               ),
               const SizedBox(height: 10),
-              const Text(
+              Text(
                 '文件名为 starveil-v1.json。账号和密码只在当前页面使用，不写入片库。',
-                style: TextStyle(color: muted),
+                style: TextStyle(color: context.muted),
               ),
               if (links.isNotEmpty) ...[
                 const Section('可选的公开地址'),
@@ -248,7 +248,7 @@ class _BackupPageState extends State<BackupPage> {
                 const Section('本机恢复点'),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.restore, color: mint),
+                  leading: Icon(Icons.restore, color: context.mint),
                   title: const Text('撤销上次恢复'),
                   subtitle: const Text('无需联网，预览后确认撤销。保留恢复后又修改的记录。'),
                   onTap: busy ? null : () => run(() => restore(undo: true)),

@@ -1,0 +1,15 @@
+{
+  "name": "海岸放映室 · 播放页示例",
+  "version": "1.0",
+  "baseURL": "https://media.example.org/",
+  "usePost": true,
+  "searchURL": "https://media.example.org/search?keyword=@keyword",
+  "searchList": "//article[@class='work']",
+  "searchName": "//h3/a",
+  "searchResult": "//h3/a",
+  "chapterRoads": "//ul[contains(@class, 'episodes')]",
+  "chapterResult": "//li/a",
+  "playSelector": "#player[data-api]",
+  "playAttribute": "data-api",
+  "playApiConfig": {"urlPath": "$.data.stream"}
+}

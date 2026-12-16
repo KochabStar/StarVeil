@@ -21,6 +21,106 @@ class CommentSelection {
   EpisodeMatch? match;
 }
 
+class CommentStyleEditor extends StatefulWidget {
+  const CommentStyleEditor(this.style, {super.key, this.offset});
+  final CommentStyle style;
+  final Widget? offset;
+
+  @override
+  State<CommentStyleEditor> createState() => _CommentStyleEditorState();
+}
+
+class _CommentStyleEditorState extends State<CommentStyleEditor> {
+  CommentStyle get style => widget.style;
+
+  Widget slider(
+    String label,
+    double current,
+    double min,
+    double max,
+    int steps,
+    ValueChanged<double> change,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label),
+      Slider(
+        value: current,
+        min: min,
+        max: max,
+        divisions: steps,
+        onChanged: (v) => setState(() => change(v)),
+      ),
+    ],
+  );
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('显示弹幕'),
+        value: style.enabled,
+        onChanged: (v) => setState(() => style.enabled = v),
+      ),
+      Wrap(
+        spacing: 6,
+        children: [
+          for (final mode in CommentMode.values)
+            FilterChip(
+              label: Text(['滚动', '顶部', '底部'][mode.index]),
+              selected: style.modes.contains(mode),
+              onSelected: (on) => setState(() {
+                if (on) {
+                  style.modes.add(mode);
+                } else {
+                  style.modes.remove(mode);
+                }
+              }),
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      slider(
+        '透明度 · 显示 ${(style.opacity * 100).round()}%',
+        style.opacity,
+        .2,
+        1,
+        8,
+        (v) => style.opacity = v,
+      ),
+      slider(
+        '滚动速度 · ${style.speed.toStringAsFixed(2)}×',
+        style.speed,
+        .5,
+        2,
+        6,
+        (v) => style.speed = v,
+      ),
+      slider(
+        '同屏上限 · ${style.rows} 条',
+        style.rows.toDouble(),
+        1,
+        12,
+        11,
+        (v) => style.rows = v.round(),
+      ),
+      if (widget.offset != null) widget.offset!,
+      const SizedBox(height: 8),
+      TextFormField(
+        initialValue: style.blocked,
+        maxLines: 2,
+        maxLength: 512,
+        decoration: const InputDecoration(
+          labelText: '屏蔽词',
+          hintText: '用逗号或换行分隔',
+        ),
+        onChanged: (v) => style.blocked = v,
+      ),
+    ],
+  );
+}
+
 class CommentPanel extends StatefulWidget {
   const CommentPanel(
     this.lib,
@@ -184,104 +284,27 @@ class _CommentPanelState extends State<CommentPanel> {
     message = '已读取 ${comments.length} 条，点「应用」确认当前剧集。';
     matches = [];
   });
-  Widget slider(
-    String label,
-    double current,
-    double min,
-    double max,
-    int steps,
-    ValueChanged<double> change,
-  ) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget get timeOffset => Wrap(
+    crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      Text(label),
-      Slider(
-        value: current,
-        min: min,
-        max: max,
-        divisions: steps,
-        onChanged: (v) => setState(() => change(v)),
+      IconButton(
+        tooltip: '提前半秒',
+        onPressed: () => setState(() => value.offset -= 500),
+        icon: const Icon(Icons.remove),
+      ),
+      Text('本集偏移 ${value.offset / 1000} 秒'),
+      IconButton(
+        tooltip: '推迟半秒',
+        onPressed: () => setState(() => value.offset += 500),
+        icon: const Icon(Icons.add),
+      ),
+      TextButton(
+        onPressed: () => setState(() => value.offset = 0),
+        child: const Text('归零'),
       ),
     ],
   );
-  List<Widget> get settings => [
-    SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      title: const Text('显示弹幕'),
-      value: style.enabled,
-      onChanged: (v) => setState(() => style.enabled = v),
-    ),
-    Wrap(
-      spacing: 6,
-      children: [
-        for (final mode in CommentMode.values)
-          FilterChip(
-            label: Text(['滚动', '顶部', '底部'][mode.index]),
-            selected: style.modes.contains(mode),
-            onSelected: (on) => setState(() {
-              if (on) {
-                style.modes.add(mode);
-              } else {
-                style.modes.remove(mode);
-              }
-            }),
-          ),
-      ],
-    ),
-    const SizedBox(height: 12),
-    slider(
-      '透明度 · 显示 ${(style.opacity * 100).round()}%',
-      style.opacity,
-      .2,
-      1,
-      8,
-      (v) => style.opacity = v,
-    ),
-    slider(
-      '滚动速度 · ${style.speed.toStringAsFixed(2)}×',
-      style.speed,
-      .5,
-      2,
-      6,
-      (v) => style.speed = v,
-    ),
-    slider(
-      '同屏上限 · ${style.rows} 条',
-      style.rows.toDouble(),
-      1,
-      12,
-      11,
-      (v) => style.rows = v.round(),
-    ),
-    Wrap(
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        IconButton(
-          tooltip: '提前半秒',
-          onPressed: () => setState(() => value.offset -= 500),
-          icon: const Icon(Icons.remove),
-        ),
-        Text('本集偏移 ${value.offset / 1000} 秒'),
-        IconButton(
-          tooltip: '推迟半秒',
-          onPressed: () => setState(() => value.offset += 500),
-          icon: const Icon(Icons.add),
-        ),
-        TextButton(
-          onPressed: () => setState(() => value.offset = 0),
-          child: const Text('归零'),
-        ),
-      ],
-    ),
-    const SizedBox(height: 8),
-    TextFormField(
-      initialValue: style.blocked,
-      maxLines: 2,
-      maxLength: 512,
-      decoration: const InputDecoration(labelText: '屏蔽词', hintText: '用逗号或换行分隔'),
-      onChanged: (v) => style.blocked = v,
-    ),
-  ];
+
   List<Widget> get sources {
     final client = widget.lib.dandan;
     final visible = matches
@@ -293,7 +316,7 @@ class _CommentPanelState extends State<CommentPanel> {
     return [
       Text(
         '规则内 ${widget.embedded} 条 · 额外加载 ${value.extra.length} 条',
-        style: const TextStyle(color: muted),
+        style: TextStyle(color: context.muted),
       ),
       if (value.description.isNotEmpty) Text(value.description),
       Wrap(
@@ -345,9 +368,9 @@ class _CommentPanelState extends State<CommentPanel> {
         const Text('尚未配置开放平台应用授权，仍可使用本地弹幕。'),
         TextButton(onPressed: configure, child: const Text('开发者配置')),
       ] else ...[
-        const Text(
+        Text(
           '仅在提交时发送输入的作品名。请选择准确的季度与集号。',
-          style: TextStyle(color: muted),
+          style: TextStyle(color: context.muted),
         ),
         const SizedBox(height: 8),
         TextField(
@@ -419,8 +442,11 @@ class _CommentPanelState extends State<CommentPanel> {
           const SizedBox(height: 10),
           if (busy) const LinearProgressIndicator(),
           if (message != null)
-            Text(message!, style: const TextStyle(color: mint)),
-          if (online) ...sources else ...settings,
+            Text(message!, style: TextStyle(color: context.mint)),
+          if (online)
+            ...sources
+          else
+            CommentStyleEditor(style, offset: timeOffset),
         ],
       ),
     ),

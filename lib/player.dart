@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math';
 
 import 'package:file_selector/file_selector.dart';
@@ -14,6 +15,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'catalog.dart';
 import 'download_ui.dart';
+import 'enhancement.dart';
 import 'playback_options.dart';
 import 'library.dart';
 import 'theme.dart';
@@ -48,8 +50,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Episode? get next => adjacent(episode, episodes);
   late PlaybackOptions options;
   PreparedVideo? prepared;
+  late UpscaleMode preferredMode = lib.upscale;
+  UpscaleMode loadedMode = UpscaleMode.off;
+  Size? outputSize;
+  Timer? resizeTimer;
   bool triedPreload = false,
-      anime4k = false,
       applyingShader = false,
       skipCredits = true,
       foreground = true;
@@ -78,7 +83,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       lib.preferred[ep.info.group],
     ).firstOrNull;
     if (b == null || b.offline || b.local) return;
-    final pending = PreparedVideo(b);
+    final pending = PreparedVideo(b, hardwareDecode: lib.hardwareDecode);
     prepared = pending;
     try {
       await pending.prepare(lib.address).timeout(const Duration(seconds: 18));
@@ -139,25 +144,80 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     reveal();
   }
 
-  Future<void> toggleShader() async {
-    if (applyingShader || !ready) return;
+  Future<void> configureUpscale() async {
     final token = session;
-    final enabled = !anime4k;
+    final playing = player?.state.playing ?? false;
+    autoTimer?.cancel();
+    await player?.pause();
+    if (!mounted || session != token) return;
+    final mode = await chooseUpscale(
+      context,
+      loadedMode,
+      source: sourceSize,
+      output: controller!.rect,
+    );
+    if (!mounted || session != token) return;
+    if (mode != null) {
+      preferredMode = mode;
+      if (mode != loadedMode) await applyUpscale(mode);
+    }
+    if (!mounted || session != token) return;
+    if (playing && !done && foreground) player?.play();
+    reveal();
+  }
+
+  Future<void> applyUpscale(UpscaleMode mode, {bool automatic = false}) async {
+    final token = session;
     setState(() => applyingShader = true);
     try {
-      final ok = await Anime4K.set(player!, enabled);
-      if (!mounted || session != token) return;
-      if (ok) {
-        setState(() => anime4k = enabled);
-        notice(enabled ? '已加载 Anime4K · 放大画面时按需生效' : '已关闭 Anime4K');
-      } else {
-        notice('当前设备未能切换 Anime4K');
+      await Anime4K.set(player!, mode, directory: lib.shaderDirectory);
+      if (!mounted || token != session) return;
+      loadedMode = mode;
+      if (!automatic) {
+        notice(
+          mode == UpscaleMode.off
+              ? '已关闭超分辨率'
+              : '已加载 Anime4K · ${mode.label}，放大时按需超分',
+        );
       }
     } catch (_) {
-      if (mounted && token == session) notice('当前设备无法加载着色器');
+      if (!mounted || token != session) return;
+      preferredMode = loadedMode;
+      notice('着色器加载失败，保留原设置 · ${loadedMode.label}');
     } finally {
       if (mounted && token == session) setState(() => applyingShader = false);
     }
+  }
+
+  Size get sourceSize {
+    final params = player!.state.videoParams;
+    final rotated = params.rotate == 90 || params.rotate == 270;
+    return Size(
+      ((rotated ? params.dh : params.dw) ?? 0).toDouble(),
+      ((rotated ? params.dw : params.dh) ?? 0).toDouble(),
+    );
+  }
+
+  void sizeOutput(Size viewport) {
+    if (!Platform.isWindows || !ready || controller == null) return;
+    final target = loadedMode == UpscaleMode.off
+        ? null
+        : Anime4K.output(sourceSize, viewport);
+    if (target == outputSize) return;
+    outputSize = target;
+    final token = session;
+    resizeTimer?.cancel();
+    resizeTimer = Timer(const Duration(milliseconds: 150), () async {
+      if (!mounted || session != token || !ready) return;
+      try {
+        await controller!.setSize(
+          width: target?.width.toInt(),
+          height: target?.height.toInt(),
+        );
+      } catch (_) {
+        if (mounted && token == session) notice('无法调整输出尺寸，保留当前播放画面');
+      }
+    });
   }
 
   @override
@@ -171,7 +231,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void start(Episode ep) {
     episode = ep;
-    options = lib.playbackOptions[ep.info.group] ?? const PlaybackOptions();
+    options = lib.optionsFor(ep.info.group);
     triedPreload = false;
     resetComments();
     original = null;
@@ -207,6 +267,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void release() {
     session++;
+    resizeTimer?.cancel();
+    outputSize = null;
     autoTimer?.cancel();
     timeout?.cancel();
     for (final sub in subscriptions) {
@@ -265,12 +327,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     } else {
       discardPrepared();
     }
-    anime4k = false;
+    loadedMode = UpscaleMode.off;
     applyingShader = false;
     skipCredits = true;
     final p = reuse ? warmed.player : Player();
     player = p;
-    final video = reuse ? warmed.video : VideoController(p);
+    final video = reuse
+        ? warmed.video
+        : videoController(p, hardwareDecode: lib.hardwareDecode);
     controller = video;
     setState(() {});
     timeout = Timer(const Duration(seconds: 20), () => failure(token));
@@ -350,6 +414,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       setState(() {
         ready = true;
       });
+      if (preferredMode != UpscaleMode.off) {
+        unawaited(applyUpscale(preferredMode, automatic: true));
+      }
       reveal();
       if (attempted.length > 1) {
         notice('已切换到 ${b.routeName} · ${clock(target)}');
@@ -434,7 +501,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               title: Text(b.routeName),
               subtitle: Text(b.cut.isEmpty ? '版本未知' : b.cut),
               trailing: b.key == line?.key
-                  ? const Icon(Icons.check, color: mint)
+                  ? Icon(Icons.check, color: context.mint)
                   : null,
               onTap: () => Navigator.pop(c, b),
             ),
@@ -727,9 +794,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (key == LogicalKeyboardKey.space) {
       if (event is KeyDownEvent) togglePlayback();
     } else if (key == LogicalKeyboardKey.arrowLeft) {
-      skip(-10);
+      skip(-lib.seekSeconds);
     } else if (key == LogicalKeyboardKey.arrowRight) {
-      skip(10);
+      skip(lib.seekSeconds);
     } else if (key == LogicalKeyboardKey.arrowUp) {
       volume(5);
     } else if (key == LogicalKeyboardKey.arrowDown) {
@@ -740,7 +807,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     return KeyEventResult.handled;
   }
 
-  Widget videoArea() {
+  Widget videoArea() => LayoutBuilder(
+    builder: (context, box) {
+      sizeOutput(box.biggest * MediaQuery.devicePixelRatioOf(context));
+      return videoSurface();
+    },
+  );
+
+  Widget videoSurface() {
     final p = player;
     return ColoredBox(
       color: Colors.black,
@@ -768,8 +842,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   ? Text(
                       '${ruleFailure ?? '当前版本无法播放'}\n已保留 ${clock(position)}，请重试或选择其他线路',
                       textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white),
                     )
-                  : const CircularProgressIndicator(),
+                  : const CircularProgressIndicator(color: Colors.white),
             ),
           if (ready)
             GestureDetector(
@@ -808,13 +883,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           padding: const EdgeInsets.all(14),
                           child: Text(
                             clock(dragging!),
-                            style: const TextStyle(fontSize: 22),
+                            style: const TextStyle(
+                              fontSize: 22,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       )
                     : p!.state.playing
                     ? null
-                    : const Icon(Icons.play_circle_fill, size: 64),
+                    : const Icon(
+                        Icons.play_circle_fill,
+                        size: 64,
+                        color: Colors.white,
+                      ),
               ),
             ),
         ],
@@ -946,10 +1028,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.skip_next),
                   label: const Text('跳过与连播'),
                 ),
-              FilterChip(
-                label: const Text('Anime4K'),
-                selected: anime4k,
-                onSelected: applyingShader ? null : (_) => toggleShader(),
+              TextButton.icon(
+                icon: const Icon(Icons.auto_fix_high_outlined),
+                label: Text(
+                  applyingShader ? '加载超分中…' : '超分 · ${loadedMode.label}',
+                ),
+                onPressed: applyingShader ? null : configureUpscale,
               ),
               PopupMenuButton<double>(
                 tooltip: '倍速',
@@ -973,7 +1057,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 onPressed: toggleComments,
                 icon: Icon(
                   Icons.subtitles_outlined,
-                  color: selection.style.enabled ? mint : muted,
+                  color: full
+                      ? (selection.style.enabled
+                            ? const Color(0xffbcebb5)
+                            : Colors.white70)
+                      : (selection.style.enabled
+                            ? context.mint
+                            : context.muted),
                 ),
               ),
               TextButton(
@@ -1015,93 +1105,107 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         focusNode: keyboard,
         autofocus: true,
         onKeyEvent: onKey,
-        child: Scaffold(
-          backgroundColor: full ? Colors.black : night,
-          appBar: full
-              ? null
-              : AppBar(
-                  title: Text(title, style: const TextStyle(fontSize: 17)),
-                  actions: [
-                    if (lib.private)
-                      const Text('无痕  ', style: TextStyle(color: mint)),
-                  ],
-                ),
-          body: SafeArea(
-            child: LayoutBuilder(
-              builder: (context, box) {
-                if (full) {
-                  return MouseRegion(
-                    onHover: (_) => reveal(),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        videoArea(),
-                        if (visible || failed || trial || done) ...[
-                          Align(
-                            alignment: Alignment.topLeft,
-                            child: ColoredBox(
-                              color: Colors.black54,
-                              child: Row(
-                                children: [
-                                  IconButton(
-                                    tooltip: '返回窗口',
-                                    onPressed: changeFullscreen,
-                                    icon: const Icon(Icons.arrow_back),
-                                  ),
-                                  Expanded(
-                                    child: Text(
-                                      title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+        child: Theme(
+          data: full ? _fullscreenTheme : Theme.of(context),
+          child: Scaffold(
+            backgroundColor: full ? Colors.black : context.paper,
+            appBar: full
+                ? null
+                : AppBar(
+                    title: Text(title, style: const TextStyle(fontSize: 17)),
+                    actions: [
+                      if (lib.private)
+                        Text('无痕  ', style: TextStyle(color: context.mint)),
+                    ],
+                  ),
+            body: SafeArea(
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  if (full) {
+                    return MouseRegion(
+                      onHover: (_) => reveal(),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          videoArea(),
+                          if (visible || failed || trial || done) ...[
+                            Align(
+                              alignment: Alignment.topLeft,
+                              child: ColoredBox(
+                                color: Colors.black54,
+                                child: Row(
+                                  children: [
+                                    IconButton(
+                                      tooltip: '返回窗口',
+                                      onPressed: changeFullscreen,
+                                      icon: const Icon(Icons.arrow_back),
                                     ),
-                                  ),
-                                  if (lib.private) const Text('无痕  '),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Align(
-                            alignment: Alignment.bottomCenter,
-                            child: ColoredBox(
-                              color: Colors.black87,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: box.maxHeight * .48,
-                                ),
-                                child: SingleChildScrollView(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  child: controls(),
+                                    Expanded(
+                                      child: Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (lib.private) const Text('无痕  '),
+                                  ],
                                 ),
                               ),
                             ),
-                          ),
+                            Align(
+                              alignment: Alignment.bottomCenter,
+                              child: ColoredBox(
+                                color: Colors.black87,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: box.maxHeight * .48,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    child: controls(),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
+                    );
+                  }
+                  return Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1160),
+                      child: ListView(
+                        padding: const EdgeInsets.all(12),
+                        children: [
+                          SizedBox(
+                            height: min(
+                              box.maxHeight * .68,
+                              box.maxWidth * .56,
+                            ),
+                            child: videoArea(),
+                          ),
+                          controls(),
+                        ],
+                      ),
                     ),
                   );
-                }
-                return Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1160),
-                    child: ListView(
-                      padding: const EdgeInsets.all(12),
-                      children: [
-                        SizedBox(
-                          height: min(box.maxHeight * .68, box.maxWidth * .56),
-                          child: videoArea(),
-                        ),
-                        controls(),
-                      ],
-                    ),
-                  ),
-                );
-              },
+                },
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  static final _fullscreenTheme = ThemeData(
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: mint,
+      brightness: Brightness.dark,
+    ),
+    fontFamilyFallback: appFonts,
+  );
 }

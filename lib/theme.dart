@@ -2,51 +2,106 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
-const mint = Color(0xff8bf1d4),
-    muted = Color(0xffb2c1d5),
-    panel = Color(0xff172333),
-    night = Color(0xff0b111b);
-ThemeData appTheme() {
-  final colors = ColorScheme.fromSeed(
-    seedColor: mint,
-    brightness: Brightness.dark,
-  ).copyWith(primary: mint, onPrimary: const Color(0xff072923), surface: panel);
+const mint = Color(0xff356842);
+const appFonts = ['Microsoft YaHei UI', 'Microsoft YaHei', 'sans-serif'];
+
+extension StarColors on BuildContext {
+  ColorScheme get palette => Theme.of(this).colorScheme;
+  Color get mint => palette.primary;
+  Color get softMint => palette.secondaryContainer;
+  Color get muted => palette.onSurfaceVariant;
+  Color get panel => palette.surfaceContainer;
+  Color get paper => palette.surface;
+  Color get amberInk => palette.brightness == Brightness.dark
+      ? const Color(0xffffbf72)
+      : const Color(0xff88510c);
+}
+
+ThemeData appTheme({bool dark = false}) {
+  final colors =
+      ColorScheme.fromSeed(
+        seedColor: mint,
+        brightness: dark ? Brightness.dark : Brightness.light,
+      ).copyWith(
+        primary: dark ? const Color(0xffa1d39b) : mint,
+        onPrimary: dark ? const Color(0xff0b3810) : Colors.white,
+        primaryContainer: dark
+            ? const Color(0xff245128)
+            : const Color(0xffbcebb5),
+        onPrimaryContainer: dark
+            ? const Color(0xffbcebb5)
+            : const Color(0xff153a20),
+        surface: dark ? const Color(0xff101410) : const Color(0xfff8faf3),
+        onSurface: dark ? const Color(0xffe1e4db) : const Color(0xff191d18),
+        onSurfaceVariant: dark
+            ? const Color(0xffc2c9bd)
+            : const Color(0xff565f55),
+        surfaceContainerLow: dark
+            ? const Color(0xff191e18)
+            : const Color(0xfff1f5ed),
+        surfaceContainer: dark
+            ? const Color(0xff1d221c)
+            : const Color(0xffeef2e9),
+        surfaceContainerHigh: dark
+            ? const Color(0xff272b25)
+            : const Color(0xffe5eade),
+        secondaryContainer: dark
+            ? const Color(0xff3b4c39)
+            : const Color(0xffd6ecd1),
+        onSecondaryContainer: dark
+            ? const Color(0xffd6e8cf)
+            : const Color(0xff153a20),
+        tertiaryContainer: dark
+            ? const Color(0xff1e4c51)
+            : const Color(0xffbcebef),
+        onTertiaryContainer: dark
+            ? const Color(0xffbaebef)
+            : const Color(0xff00363b),
+      );
   return ThemeData(
     colorScheme: colors,
-    scaffoldBackgroundColor: night,
-    fontFamilyFallback: const [
-      'Microsoft YaHei UI',
-      'Microsoft YaHei',
-      'sans-serif',
-    ],
-    appBarTheme: const AppBarTheme(
-      backgroundColor: night,
+    scaffoldBackgroundColor: colors.surface,
+    fontFamilyFallback: appFonts,
+    appBarTheme: AppBarTheme(
+      backgroundColor: colors.surface,
       surfaceTintColor: Colors.transparent,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
     ),
-    navigationBarTheme: const NavigationBarThemeData(
-      backgroundColor: Color(0xff101b29),
-      indicatorColor: Color(0xff234c49),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: colors.surfaceContainer,
+      indicatorColor: colors.secondaryContainer,
+      height: 72,
+      elevation: 0,
+    ),
+    navigationRailTheme: NavigationRailThemeData(
+      backgroundColor: colors.surfaceContainer,
+      indicatorColor: colors.secondaryContainer,
+      selectedIconTheme: IconThemeData(color: colors.primary),
+    ),
+    chipTheme: ChipThemeData(
+      shape: const StadiumBorder(),
+      side: BorderSide.none,
+      backgroundColor: colors.surfaceContainer,
+      selectedColor: colors.secondaryContainer,
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: panel,
+      fillColor: colors.surfaceContainer,
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         borderSide: BorderSide.none,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(20),
+        borderSide: BorderSide(color: colors.primary, width: 2),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(48, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
+      style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: Colors.white,
-        minimumSize: const Size(48, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
+      style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
     ),
   );
 }
@@ -56,10 +111,10 @@ class Section extends StatelessWidget {
   final String text;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 26, bottom: 14),
+    padding: const EdgeInsets.only(top: 20, bottom: 12),
     child: Text(
       text,
-      style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+      style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
     ),
   );
 }
@@ -70,10 +125,13 @@ class BannerArt extends StatelessWidget {
   final int color;
   @override
   Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(24),
+    borderRadius: BorderRadius.circular(20),
     child: LayoutBuilder(
       builder: (_, box) {
-        final small = box.maxWidth < 660;
+        final compact = box.maxWidth < 580;
+        final haze = Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xff203825)
+            : const Color(0xffe7f2e1);
         return Stack(
           children: [
             Positioned.fill(child: CustomPaint(painter: Coast(color))),
@@ -81,33 +139,23 @@ class BannerArt extends StatelessWidget {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
-                    begin: small
+                    begin: compact
                         ? Alignment.bottomCenter
                         : Alignment.centerLeft,
-                    end: small ? Alignment.topCenter : Alignment.centerRight,
-                    colors: const [
-                      Color(0xff071424),
-                      Color(0xc0081728),
-                      Color(0x00081728),
-                    ],
-                    stops: const [0, .39, .89],
+                    end: compact ? Alignment.topCenter : Alignment.centerRight,
+                    colors: [haze, haze, haze.withValues(alpha: 0)],
+                    stops: compact ? const [0, .62, .94] : const [0, .43, .78],
                   ),
                 ),
               ),
             ),
-            ConstrainedBox(
-              constraints: BoxConstraints(minHeight: small ? 354 : 366),
-              child: Align(
-                alignment: small ? Alignment.bottomLeft : Alignment.centerLeft,
-                child: Padding(
-                  padding: small
-                      ? const EdgeInsets.fromLTRB(22, 125, 22, 24)
-                      : const EdgeInsets.all(42),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 510),
-                    child: child,
-                  ),
-                ),
+            Padding(
+              padding: compact
+                  ? const EdgeInsets.fromLTRB(18, 100, 18, 18)
+                  : const EdgeInsets.all(30),
+              child: SizedBox(
+                width: compact ? double.infinity : box.maxWidth * .47,
+                child: child,
               ),
             ),
           ],
@@ -118,14 +166,23 @@ class BannerArt extends StatelessWidget {
 }
 
 class Coast extends CustomPainter {
-  Coast(this.variant);
+  Coast(this.variant, {this.portrait = false});
   final int variant;
+  final bool portrait;
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final p = Paint();
     final w = size.width, h = size.height;
     final slim = w < 660;
-    final horizon = h * (slim ? .38 : .65);
+    final random = Random(variant);
+    final horizon =
+        h *
+        (portrait
+            ? .48 + random.nextDouble() * .2
+            : slim
+            ? .38
+            : .65);
     final colors = const [
       [
         Color(0xff172651),
@@ -145,28 +202,48 @@ class Coast extends CustomPainter {
         Color(0xffffb389),
         Color(0xff523961),
       ],
-    ][variant % 3];
+      [
+        Color(0xff4c2437),
+        Color(0xffdd6152),
+        Color(0xffffdc93),
+        Color(0xff904459),
+      ],
+      [
+        Color(0xff062b55),
+        Color(0xff408cc9),
+        Color(0xffe1fcff),
+        Color(0xff27629a),
+      ],
+      [
+        Color(0xff093643),
+        Color(0xff389a83),
+        Color(0xffffe6ac),
+        Color(0xff22585f),
+      ],
+    ][variant % 6];
     canvas.drawRect(
       Offset.zero & size,
       p
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [...colors, night],
+          colors: [...colors, const Color(0xff0b111b)],
           stops: [0, horizon / h * .73, horizon / h, horizon / h + .02, 1],
         ).createShader(Offset.zero & size),
     );
     p.shader = null;
-    final random = Random(74);
-    for (var i = 0; i < 95; i++) {
+    for (var i = 0; i < (portrait ? 40 : 95); i++) {
       canvas.drawCircle(
         Offset(random.nextDouble() * w, random.nextDouble() * horizon * .8),
-        random.nextDouble() * 1.35,
+        random.nextDouble() * (portrait ? .9 : 1.35),
         p..color = const Color(0xaafff9f0),
       );
     }
-    final center = Offset(w * .76, horizon * .61);
-    final r = horizon * .31;
+    final center = Offset(
+      w * (portrait ? .24 + random.nextDouble() * .52 : .76),
+      horizon * (portrait ? .28 + random.nextDouble() * .4 : .61),
+    );
+    final r = portrait ? w * (.09 + random.nextDouble() * .14) : horizon * .31;
     canvas.drawCircle(
       center,
       r * 1.6,
@@ -186,7 +263,7 @@ class Coast extends CustomPainter {
               (1 -
                   (random.nextDouble() * .28 + .06) *
                       (j == 0 ? 1 : .64) *
-                      min(1, (i - 12).abs() * .52)),
+                      min(1, (i - 16 * center.dx / w).abs() * .52)),
         );
       }
       path.lineTo(w, horizon);
@@ -200,7 +277,7 @@ class Coast extends CustomPainter {
       final y = horizon + random.nextDouble() * (h - horizon);
       canvas.drawLine(
         Offset(x, y),
-        Offset(x + random.nextDouble() * 60, y),
+        Offset(x + random.nextDouble() * min(60, w * .17), y),
         p..color = const Color(0x55ffd79a),
       );
     }
@@ -208,6 +285,58 @@ class Coast extends CustomPainter {
     void rect(double x, double y, double width, double height, Color c) =>
         canvas.drawRect(Rect.fromLTWH(x, y, width, height), p..color = c);
     const dark = Color(0xff0c1c30);
+    if (portrait && variant % 4 != 0) {
+      // 近岸剪影随作品变化，便于在没有封面的片库中区分条目。
+      if (variant % 4 == 1) {
+        final x = center.dx, base = h * .82;
+        canvas.drawPath(
+          Path()
+            ..moveTo(x, base - h * .21)
+            ..lineTo(x - w * .14, base - h * .02)
+            ..lineTo(x, base - h * .02)
+            ..close()
+            ..moveTo(x + 2, base - h * .16)
+            ..lineTo(x + w * .11, base - h * .02)
+            ..lineTo(x + 2, base - h * .02)
+            ..close(),
+          p..color = const Color(0xffffe8bd),
+        );
+        canvas.drawPath(
+          Path()
+            ..moveTo(x - w * .18, base)
+            ..lineTo(x + w * .16, base)
+            ..lineTo(x + w * .1, base + h * .04)
+            ..lineTo(x - w * .12, base + h * .04)
+            ..close(),
+          p..color = dark,
+        );
+      } else if (variant % 4 == 2) {
+        for (var i = 0; i < 14; i++) {
+          final x = w * i / 13;
+          final height = h * (.08 + random.nextDouble() * .28);
+          rect(x, h - height, w / 13 + 1, height, dark);
+          for (var j = 1; j < height / 8; j++) {
+            if (random.nextBool()) {
+              rect(x + 2, h - j * 8, w / 32, 2, const Color(0xeaffca81));
+            }
+          }
+        }
+      } else {
+        for (var i = 0; i < 10; i++) {
+          final x = w * i / 9;
+          final height = h * (.18 + random.nextDouble() * .38);
+          canvas.drawPath(
+            Path()
+              ..moveTo(x, h - height)
+              ..lineTo(x - height * .3, h)
+              ..lineTo(x + height * .3, h)
+              ..close(),
+            p..color = dark,
+          );
+        }
+      }
+      return;
+    }
     rect(0, y, w, 6, dark);
     for (double x = 0; x < w; x += 74) {
       rect(x, y, 6, h, dark);
@@ -235,5 +364,6 @@ class Coast extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(Coast oldDelegate) => oldDelegate.variant != variant;
+  bool shouldRepaint(Coast oldDelegate) =>
+      oldDelegate.variant != variant || oldDelegate.portrait != portrait;
 }

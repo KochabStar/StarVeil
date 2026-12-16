@@ -129,7 +129,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     return [
       ListTile(
         contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.account_circle_outlined, color: mint),
+        leading: Icon(Icons.account_circle_outlined, color: context.mint),
         title: Text(
           account.nickname,
           maxLines: 1,
@@ -146,9 +146,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
           child: const Text('断开账号'),
         ),
       ),
-      const Text(
+      Text(
         '点选作品对比分集。每次只同步一部，确认后才写入。保留本机续播位置，不上传播放地址或观看秒数。',
-        style: TextStyle(color: muted),
+        style: TextStyle(color: context.muted),
       ),
       const SizedBox(height: 14),
       if (widget.work case final ref?)
@@ -217,9 +217,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                 const Section('连接 Bangumi'),
                 const Text('使用自己的 Bangumi 个人访问令牌。可在下方官方页面生成，请勿输入账号密码或向他人分享令牌。'),
                 const SizedBox(height: 10),
-                const SelectableText(
+                SelectableText(
                   'https://next.bgm.tv/demo/access-token',
-                  style: TextStyle(color: mint),
+                  style: TextStyle(color: context.mint),
                 ),
                 const SizedBox(height: 18),
                 TextField(
@@ -238,9 +238,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                   onPressed: busy ? null : () => run(login),
                 ),
                 const SizedBox(height: 16),
-                const Text(
+                Text(
                   '令牌仅用于访问 api.bgm.tv，本次运行有效。断开账号或开启无痕观看后清除。导入的收藏和已看记录保存在本机。',
-                  style: TextStyle(color: muted),
+                  style: TextStyle(color: context.muted),
                 ),
               ],
             ],
@@ -302,11 +302,11 @@ class _PreviewDialog extends StatelessWidget {
             for (final reason in plan.skipped.entries)
               Text(
                 '跳过 ${reason.value} 集 · ${reason.key}',
-                style: const TextStyle(color: muted),
+                style: TextStyle(color: context.muted),
               ),
-            const Text(
+            Text(
               '只匹配已加载的正片。一次确认只执行一个方向。',
-              style: TextStyle(color: muted),
+              style: TextStyle(color: context.muted),
             ),
           ],
         ),

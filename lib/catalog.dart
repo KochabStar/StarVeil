@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'selectors.dart';
 
+part 'rule_request.dart';
 part 'rules.dart';
 
 typedef Json = Map<String, dynamic>;
@@ -58,7 +59,7 @@ class Source {
           data,
           id,
           name,
-          rule.searchUri('example').toString(),
+          rule.prepareSearch('example').uri.toString(),
           [],
           rule,
         );
@@ -107,7 +108,7 @@ class Source {
 
   Future<List<Binding>> lookup(
     String query, {
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
     RuleTrace? trace,
   }) async {
     if (search == null || query.trim().isEmpty) return [];
@@ -115,12 +116,12 @@ class Source {
     final uri = https(
       search!.replaceAll('{query}', Uri.encodeQueryComponent(query)),
     );
-    return decode(jsonDecode(await read(uri)));
+    return decode(jsonDecode(await read(RuleRequest.get(uri))));
   }
 
   Future<List<Binding>> expand(
     Binding entry, {
-    ReadUrl read = readRuleUrl,
+    ReadRule read = readRule,
     RuleTrace? trace,
   }) async {
     if (entry.source != id || !entry.entry || rule == null) {

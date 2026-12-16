@@ -1,0 +1,40 @@
+{
+  "name": "海岸放映室 · 播放接口示例",
+  "version": "1.0",
+  "baseURL": "https://media.example.org/",
+  "searchMode": "api",
+  "chapterMode": "api",
+  "searchApiConfig": {
+    "request": {
+      "method": "POST",
+      "url": "/api/search",
+      "headers": {"Accept": "application/json"},
+      "bodyType": "json",
+      "body": {"filter": {"title": "@keyword"}, "page": 1}
+    },
+    "listPath": "$.data.items[*]",
+    "namePath": "$.title",
+    "sourcePath": "$.id",
+    "bangumiPath": "$.bangumi"
+  },
+  "chapterApiConfig": {
+    "request": {
+      "method": "POST",
+      "url": "/api/episodes",
+      "bodyType": "form",
+      "body": {"series": "@source"}
+    },
+    "roadsPath": "$.lines[*]",
+    "roadNamePath": "$.name",
+    "episodesPath": "$.episodes[*]",
+    "episodeNamePath": "$.name",
+    "episodeUrlPath": "$.url"
+  },
+  "playApiConfig": {
+    "request": {
+      "url": "https://player.example.org/api/play",
+      "query": {"page": "@episodeUrl", "series": "@source"}
+    },
+    "urlPath": "$.data.stream"
+  }
+}

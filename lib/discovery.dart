@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'bangumi.dart';
 import 'catalog.dart';
 import 'library.dart';
+import 'posters.dart';
 import 'theme.dart';
 
 enum BrowseTab { calendar, ranking, search }
@@ -116,62 +117,76 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1180),
-            child: ListView(
+            child: PosterList(
+              large: widget.lib.largePosters,
               controller: scroll,
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
-              children: [
-                Wrap(
-                  spacing: 8,
+              itemCount: loading || failed ? 0 : items.length,
+              itemBuilder: (context, i) {
+                final s = items[i];
+                final available = playable.contains(s.work);
+                return PosterCard(
+                  title: s.title,
+                  poster: Poster(s.id, cover: s.cover, online: true),
+                  badge: tab == BrowseTab.ranking && s.rank > 0
+                      ? '#${s.rank}'
+                      : null,
+                  onTap: () => widget.onOpen(s),
+                  subtitle: Wrap(
+                    spacing: 5,
+                    children: [
+                      if (s.score > 0)
+                        Text(
+                          '★ ${s.rating}',
+                          style: TextStyle(color: context.amberInk),
+                        ),
+                      Text(
+                        available ? '已有来源' : '仅资料',
+                        style: TextStyle(
+                          color: available ? context.mint : context.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+              header: [
+                Row(
                   children: [
                     for (final t in BrowseTab.values)
-                      ChoiceChip(
-                        showCheckmark: false,
-                        selected: tab == t,
-                        label: Text(['放送表', '排行榜', '搜番'][t.index]),
-                        onSelected: (_) {
-                          if (t != tab) {
+                      Expanded(
+                        child: _TabButton(
+                          label: ['放送表', '排行榜', '搜番'][t.index],
+                          selected: tab == t,
+                          onPressed: () {
+                            if (tab == t) return;
                             tab = t;
                             load();
-                          }
-                        },
+                          },
+                        ),
                       ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 8),
                 if (tab == BrowseTab.calendar) ...[
                   Row(
                     children: [
                       for (int d = 1; d <= 7; d++)
                         Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 2),
-                            child: TextButton(
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.zero,
-                                minimumSize: const Size(0, 48),
-                                backgroundColor: weekday == d ? mint : panel,
-                                foregroundColor: weekday == d
-                                    ? night
-                                    : Colors.white,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onPressed: () => setState(() {
-                                weekday = d;
-                                items = calendar[d] ?? [];
-                              }),
-                              child: Text(
-                                today == d ? '今' : days[d - 1],
-                                semanticsLabel:
-                                    '星期${days[d - 1]}${today == d ? ' 今天' : ''}',
-                              ),
-                            ),
+                          child: _TabButton(
+                            label: days[d - 1],
+                            today: d == today,
+                            semanticsLabel:
+                                '星期${days[d - 1]}${d == today ? ' 今天' : ''}',
+                            selected: weekday == d,
+                            onPressed: () => setState(() {
+                              weekday = d;
+                              items = calendar[d] ?? [];
+                            }),
                           ),
                         ),
                     ],
                   ),
-                  Section('星期${days[weekday - 1]}放送'),
+                  const SizedBox(height: 8),
                 ] else if (tab == BrowseTab.search) ...[
                   TextField(
                     controller: input,
@@ -188,20 +203,19 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                ] else
-                  const Section('动画排行榜'),
+                ],
                 Text(
                   tab == BrowseTab.search
                       ? '提交时将关键词发送至 Bangumi，最多显示 ${Bangumi.pageSize} 项。'
                       : '资料来自 Bangumi · ${tab == BrowseTab.calendar ? '放送日不代表片源更新时间' : '展示排名靠前的 ${Bangumi.pageSize} 部动画'}',
-                  style: const TextStyle(color: muted, fontSize: 13),
+                  style: TextStyle(color: context.muted, fontSize: 13),
                 ),
                 if (offline)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(top: 10),
                     child: Text(
                       '暂时无法更新，正在显示上次保存的资料。',
-                      style: TextStyle(color: mint),
+                      style: TextStyle(color: context.mint),
                     ),
                   ),
                 const SizedBox(height: 16),
@@ -226,99 +240,9 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                         ? (submitted.isEmpty
                               ? '输入中文名或原名查找番剧。'
                               : '没有匹配的动画，试试其他名称。')
-                        : '这一天暂无可展示的条目。',
-                  )
-                else
-                  LayoutBuilder(
-                    builder: (context, box) {
-                      final cols = (box.maxWidth / 170).floor().clamp(2, 6);
-                      final width = (box.maxWidth - 12 * (cols - 1)) / cols;
-                      return Wrap(
-                        spacing: 12,
-                        runSpacing: 22,
-                        children: [
-                          for (final s in items)
-                            SizedBox(
-                              width: width,
-                              child: InkWell(
-                                onTap: () => widget.onOpen(s),
-                                borderRadius: BorderRadius.circular(14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Stack(
-                                      children: [
-                                        Poster(s),
-                                        if (tab == BrowseTab.ranking &&
-                                            s.rank > 0)
-                                          Positioned(
-                                            top: 8,
-                                            left: 8,
-                                            child: DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                color: mint,
-                                                borderRadius:
-                                                    BorderRadius.circular(7),
-                                              ),
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 8,
-                                                      vertical: 3,
-                                                    ),
-                                                child: Text(
-                                                  '#${s.rank}',
-                                                  style: const TextStyle(
-                                                    color: night,
-                                                    fontWeight: FontWeight.bold,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      s.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    Wrap(
-                                      spacing: 8,
-                                      children: [
-                                        Text(
-                                          s.score > 0
-                                              ? '★ ${s.rating}'
-                                              : s.rating,
-                                          style: const TextStyle(
-                                            color: Color(0xffffd287),
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                        Text(
-                                          playable.contains(s.work)
-                                              ? '已有来源'
-                                              : '仅资料',
-                                          style: TextStyle(
-                                            color: playable.contains(s.work)
-                                                ? mint
-                                                : muted,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      );
-                    },
+                        : tab == BrowseTab.calendar
+                        ? '这一天暂无可展示的条目。'
+                        : '暂无可展示的排名。',
                   ),
               ],
             ),
@@ -329,26 +253,54 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   }
 }
 
-class Poster extends StatelessWidget {
-  const Poster(this.subject, {super.key});
-  final Subject subject;
+class _TabButton extends StatelessWidget {
+  const _TabButton({
+    required this.label,
+    required this.selected,
+    required this.onPressed,
+    this.semanticsLabel,
+    this.today = false,
+  });
+
+  final String label;
+  final bool selected, today;
+  final String? semanticsLabel;
+  final VoidCallback onPressed;
+
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(14),
-    child: AspectRatio(
-      aspectRatio: .708,
-      child: Stack(
-        fit: StackFit.expand,
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    child: TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: selected || today ? context.mint : context.muted,
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(0, 48),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          CustomPaint(painter: Coast(subject.id)),
-          if (subject.cover.isNotEmpty)
-            Image.network(
-              subject.cover,
-              fit: BoxFit.cover,
-              cacheWidth: 420,
-              excludeFromSemantics: true,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          Text(
+            label,
+            semanticsLabel: semanticsLabel,
+            style: TextStyle(
+              fontWeight: selected || today
+                  ? FontWeight.bold
+                  : FontWeight.normal,
             ),
+          ),
+          const SizedBox(height: 4),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: selected
+                  ? context.mint
+                  : today
+                  ? context.softMint
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(3),
+            ),
+            child: SizedBox(width: selected ? 26 : 5, height: 4),
+          ),
         ],
       ),
     ),
@@ -434,7 +386,7 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
         const SizedBox(height: 6),
         Text(
           feedback ?? '点击后将片名发送给 ${widget.lib.searchable.length} 个已启用的搜索来源。',
-          style: const TextStyle(color: muted, fontSize: 13),
+          style: TextStyle(color: context.muted, fontSize: 13),
         ),
         for (final pair in widget.lib.seriesLinks.entries.where(
           (p) => p.value['work'] == widget.work.work,
@@ -517,9 +469,10 @@ class _SubjectPanelState extends State<SubjectPanel> {
   @override
   Widget build(BuildContext context) {
     final s = info;
+    final compact = MediaQuery.sizeOf(context).width < 540;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: panel,
+        color: context.panel,
         borderRadius: BorderRadius.circular(18),
       ),
       child: Padding(
@@ -539,8 +492,8 @@ class _SubjectPanelState extends State<SubjectPanel> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(
-                    width: MediaQuery.sizeOf(context).width < 540 ? 96 : 160,
-                    child: Poster(s),
+                    width: compact ? 100 : 160,
+                    child: Poster(s.id, cover: s.cover, online: true),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
@@ -557,7 +510,7 @@ class _SubjectPanelState extends State<SubjectPanel> {
                         if (s.original.isNotEmpty && s.original != s.title)
                           Text(
                             s.original,
-                            style: const TextStyle(color: muted),
+                            style: TextStyle(color: context.muted),
                           ),
                         const SizedBox(height: 8),
                         Text(
@@ -565,22 +518,28 @@ class _SubjectPanelState extends State<SubjectPanel> {
                             if (s.score > 0) '★ ${s.rating}' else '暂无评分',
                             if (s.rank > 0) '排名 #${s.rank}',
                           ].join('   '),
-                          style: const TextStyle(color: Color(0xffffd287)),
+                          style: TextStyle(
+                            color: context.amberInk,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         Text(
                           [
                             if (s.date.isNotEmpty) s.date,
                             if (s.episodes > 0) '${s.episodes} 集',
                           ].join(' · '),
-                          style: const TextStyle(color: muted),
+                          style: TextStyle(color: context.muted),
                         ),
-                        const SizedBox(height: 12),
-                        widget.actions,
+                        if (!compact) ...[
+                          const SizedBox(height: 12),
+                          widget.actions,
+                        ],
                       ],
                     ),
                   ),
                 ],
               ),
+              if (compact) ...[const SizedBox(height: 14), widget.actions],
               if (s.summary.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -601,7 +560,7 @@ class _SubjectPanelState extends State<SubjectPanel> {
             const SizedBox(height: 10),
             Text(
               'Bangumi  ·  #${widget.id}',
-              style: const TextStyle(color: muted, fontSize: 12),
+              style: TextStyle(color: context.muted, fontSize: 12),
             ),
           ],
         ),

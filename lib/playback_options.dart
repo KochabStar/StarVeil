@@ -1,10 +1,6 @@
-import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'catalog.dart';
 
@@ -23,6 +19,14 @@ class PlaybackOptions {
     autoplay: row['autoplay'],
     preload: row['preload'],
   );
+  PlaybackOptions withBehavior({bool? autoplay, bool? preload}) =>
+      PlaybackOptions(
+        intro: intro,
+        outro: outro,
+        autoplay: autoplay ?? this.autoplay,
+        preload: preload ?? this.preload,
+      );
+
   Json get data => {
     'intro': intro,
     'outro': outro,
@@ -51,15 +55,16 @@ Episode? adjacent(Episode episode, List<Episode> list) => list
 
 Future<PlaybackOptions?> editPlayback(
   BuildContext context,
-  PlaybackOptions initial,
-) {
+  PlaybackOptions initial, {
+  bool defaults = false,
+}) {
   int intro = initial.intro, outro = initial.outro;
   bool autoplay = initial.autoplay, preload = initial.preload;
   return showDialog<PlaybackOptions>(
     context: context,
     builder: (c) => StatefulBuilder(
       builder: (context, update) => AlertDialog(
-        title: const Text('本季播放设置'),
+        title: Text(defaults ? '跳过片头片尾' : '本季播放设置'),
         scrollable: true,
         content: SizedBox(
           width: 380,
@@ -67,7 +72,11 @@ Future<PlaybackOptions?> editPlayback(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('按当前作品、季度与分集类型保存。设为 0 即关闭。'),
+              Text(
+                defaults
+                    ? '对未单独设置的季度生效。设为 0 即关闭跳过。'
+                    : '按当前作品、季度与分集类型保存。设为 0 即关闭。',
+              ),
               const SizedBox(height: 16),
               Text('跳过片头 · $intro 秒'),
               Slider(
@@ -86,20 +95,22 @@ Future<PlaybackOptions?> editPlayback(
                 onChanged: (v) => update(() => outro = v.round()),
               ),
               const Text('片尾可能包含彩蛋。跳过后该集会标为已看。'),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('自动连播'),
-                subtitle: const Text('仅播放同组相邻的下一集'),
-                value: autoplay,
-                onChanged: (v) => update(() => autoplay = v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('预加载下一集'),
-                subtitle: const Text('片尾前 30 秒准备下一集，可能消耗流量'),
-                value: preload,
-                onChanged: (v) => update(() => preload = v),
-              ),
+              if (!defaults)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动连播'),
+                  subtitle: const Text('仅播放同组相邻的下一集'),
+                  value: autoplay,
+                  onChanged: (v) => update(() => autoplay = v),
+                ),
+              if (!defaults)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('预加载下一集'),
+                  subtitle: const Text('片尾前 30 秒准备下一集，可能消耗流量'),
+                  value: preload,
+                  onChanged: (v) => update(() => preload = v),
+                ),
             ],
           ),
         ),
@@ -126,11 +137,27 @@ Future<PlaybackOptions?> editPlayback(
   );
 }
 
+// 解码与渲染分开控制，使用软件解码时依然允许 GPU 运行着色器。
+VideoController videoController(
+  Player player, {
+  required bool hardwareDecode,
+}) => VideoController(
+  player,
+  configuration: VideoControllerConfiguration(
+    hwdec: hardwareDecode ? null : 'no',
+  ),
+);
+
 class PreparedVideo {
-  PreparedVideo(this.binding) : player = Player();
+  PreparedVideo(this.binding, {required this.hardwareDecode})
+    : player = Player();
+  final bool hardwareDecode;
   final Binding binding;
   final Player player;
-  late final VideoController video = VideoController(player);
+  late final VideoController video = videoController(
+    player,
+    hardwareDecode: hardwareDecode,
+  );
   bool loaded = false, disposed = false;
   Future<void> prepare(Future<String> Function(Binding) address) async {
     final url = await address(binding);
@@ -150,30 +177,5 @@ class PreparedVideo {
     if (disposed) return;
     disposed = true;
     await player.dispose();
-  }
-}
-
-class Anime4K {
-  static const name = 'Anime4K_Upscale_CNN_x2_S.glsl';
-  static Future<bool> set(Player player, bool enabled) async {
-    final native = player.platform;
-    if (native is! NativePlayer) return false;
-    if (!enabled) {
-      await native.setProperty('glsl-shaders', '');
-      return (await native.getProperty('glsl-shaders')).isEmpty;
-    }
-    final dir = await getApplicationSupportDirectory();
-    final path = File('${dir.path}/$name');
-    final data = await rootBundle.load('assets/anime4k/$name');
-    if (!await path.exists() || await path.length() != data.lengthInBytes) {
-      await dir.create(recursive: true);
-      await path.writeAsBytes(
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        flush: true,
-      );
-    }
-    if (native.disposed) return false;
-    await native.setProperty('glsl-shaders', path.path);
-    return (await native.getProperty('glsl-shaders')).contains(name);
   }
 }

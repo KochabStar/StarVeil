@@ -126,7 +126,7 @@ void main() {
         }),
       ),
     );
-    Future<String> read(Uri _) async => jsonEncode([
+    Future<String> read(RuleRequest _) async => jsonEncode([
       ...source('a', nums: [1]).data['items'],
       ...source('b', bgm: 999, nums: [2]).data['items'],
     ]);

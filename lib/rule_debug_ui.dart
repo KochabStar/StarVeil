@@ -29,6 +29,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
       widget.online?.checkSource(widget.source) ??
       RuleDebugger.offline(widget.source);
   final keyword = TextEditingController();
+  final playPage = TextEditingController();
   final samples = {
     for (final step in RuleStep.values.take(3)) step: TextEditingController(),
   };
@@ -38,6 +39,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
   @override
   void dispose() {
     keyword.dispose();
+    playPage.dispose();
     for (final field in samples.values) {
       field.dispose();
     }
@@ -53,10 +55,17 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
         : rule.searchMode == 'api'
         ? '{"data":{"items":[{"title":"样本","id":"demo","bangumi":37}]}}'
         : '<article class="work" data-bangumi="37"><h3><a href="/demo">样本</a></h3></article>';
-    samples[RuleStep.chapters]!.text = rule?.chapterMode == 'api'
+    samples[RuleStep.chapters]!.text = rule?.delimited == true
+        ? r'{"names":"A$$$B","episodes":"01$/watch/1#02$/2.mp4$$$01$/1-b.mp4"}'
+        : rule?.chapterMode == 'api'
         ? '{"slug":"demo","lines":[{"name":"A","episodes":[{"name":"01","url":"/watch/1"},{"name":"02","url":"/2.mp4"}]}]}'
         : '<ul class="episodes"><li><a href="/watch/1">第01集</a></li><li><a href="/2.mp4">第02集</a></li></ul>';
-    samples[RuleStep.resolve]!.text = '<video><source src="/1.m3u8"></video>';
+    playPage.text = '<div id="player" data-api="/api/play/1"></div>';
+    samples[RuleStep.resolve]!.text = rule?.playApi != null
+        ? '{"data":{"stream":"/1.m3u8"}}'
+        : rule?.playJsonPath != null
+        ? '<script id="player" type="application/json">{"streams":[{"src":"/1.m3u8"}]}</script>'
+        : '<video><source src="/1.m3u8"></video>';
     debug.reset();
   }
 
@@ -65,6 +74,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
       step,
       keyword: keyword.text,
       samples: {for (final e in samples.entries) e.key: e.value.text},
+      playPageSample: playPage.text,
       throughResolve: all,
     );
   }
@@ -174,6 +184,29 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
       (step == RuleStep.search ||
           widget.source.rule != null && step != RuleStep.media);
 
+  Widget sampleField(
+    RuleStep step,
+    TextEditingController controller,
+    String label,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 14),
+    child: TextField(
+      controller: controller,
+      minLines: 1,
+      maxLines: 3,
+      enabled: !busy,
+      autocorrect: false,
+      enableSuggestions: false,
+      style: const TextStyle(fontSize: 13),
+      decoration: InputDecoration(
+        filled: true,
+        fillColor: context.paper,
+        labelText: label,
+      ),
+      onChanged: (_) => debug.reset(step),
+    ),
+  );
+
   Widget stage(RuleStep step) {
     final result = debug.results[step];
     final enabled =
@@ -189,7 +222,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
       padding: const EdgeInsets.only(bottom: 12),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: panel,
+          color: context.panel,
           borderRadius: BorderRadius.circular(16),
         ),
         child: Padding(
@@ -217,38 +250,29 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
                   if (result != null)
                     Text(
                       '${result.ms} ms',
-                      style: const TextStyle(color: muted),
+                      style: TextStyle(color: context.muted),
                     ),
                 ],
               ),
               if (needsSample(step)) ...[
-                const SizedBox(height: 14),
-                TextField(
-                  controller: samples[step],
-                  minLines: 1,
-                  maxLines: 3,
-                  enabled: !busy,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  style: const TextStyle(fontSize: 13),
-                  decoration: InputDecoration(
-                    filled: true,
-                    fillColor: night,
-                    labelText: switch (step) {
-                      RuleStep.search => '搜索响应样本',
-                      RuleStep.chapters => '分集响应样本',
-                      _ => '播放页 HTML（直链可留空）',
-                    },
-                  ),
-                  onChanged: (_) => debug.reset(step),
-                ),
+                if (step == RuleStep.resolve &&
+                    widget.source.rule?.pageBeforeApi == true)
+                  sampleField(step, playPage, '播放页 HTML（先读取同源接口）'),
+                sampleField(step, samples[step]!, switch (step) {
+                  RuleStep.search => '搜索响应样本',
+                  RuleStep.chapters => '分集响应样本',
+                  _ =>
+                    widget.source.rule?.playApi != null
+                        ? '播放接口 JSON（直链可留空）'
+                        : '播放页 HTML（直链可留空）',
+                }),
               ],
               if (step == RuleStep.media)
                 Text(
                   debug.mediaHost == null
                       ? '先解析播放方案，再单独检测媒体响应。'
                       : '仅向 ${debug.mediaHost} 发送 HEAD。不下载正片，不跟随跳转，响应成功也不保证可以解码。',
-                  style: const TextStyle(color: muted),
+                  style: TextStyle(color: context.muted),
                 ),
               if (debug.running == step)
                 const Padding(
@@ -308,8 +332,8 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
               children: [
                 Text(
                   widget.source.type,
-                  style: const TextStyle(
-                    color: mint,
+                  style: TextStyle(
+                    color: context.mint,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -318,7 +342,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
                   const Text('使用已导入的 JSON 目录。前三步只在本机检查作品、分集和直链格式。')
                 else if (debug.online) ...[
                   Text(
-                    '搜索关键词将发送给 ${Uri.parse(widget.source.search!).host}。连续检测会使用首部作品的首条资源，按规则读取搜索、分集及静态播放页。媒体响应需单独检测。',
+                    '搜索关键词将发送给 ${Uri.parse(widget.source.search!).host}。连续检测会使用首部作品的首条资源，按规则请求搜索、分集和播放页或接口。媒体响应需单独检测。',
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -368,7 +392,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
                 if (debug.running case final step?)
                   Text(
                     '正在检测 · ${step.label}',
-                    style: const TextStyle(color: mint),
+                    style: TextStyle(color: context.mint),
                   ),
                 for (final step in RuleStep.values)
                   if (debug.online || step != RuleStep.media) stage(step),
@@ -388,9 +412,9 @@ class _Result extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = switch (result.state) {
-      CheckState.passed => mint,
+      CheckState.passed => context.mint,
       CheckState.failed => Theme.of(context).colorScheme.error,
-      _ => Colors.amber,
+      _ => context.amberInk,
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -406,7 +430,7 @@ class _Result extends StatelessWidget {
                 Text(
                   '${e.key} × ${e.value}',
                   style: TextStyle(
-                    color: e.value == 0 ? Colors.amber : muted,
+                    color: e.value == 0 ? context.amberInk : context.muted,
                     fontSize: 13,
                   ),
                 ),

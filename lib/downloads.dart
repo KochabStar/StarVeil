@@ -66,6 +66,7 @@ class DownloadQueue extends ChangeNotifier {
     this.directory,
     this.resolve, {
     this.allowLoopback = false,
+    this.cacheComments = true,
   }) {
     db.execute(
       'CREATE TABLE IF NOT EXISTS downloads(id TEXT PRIMARY KEY, payload TEXT NOT NULL)',
@@ -86,6 +87,7 @@ class DownloadQueue extends ChangeNotifier {
   final Directory? directory;
   final ResolveDownload resolve;
   final bool allowLoopback;
+  bool cacheComments;
   final tasks = <String, DownloadTask>{};
   DownloadTask? _active;
   HttpClient? _client;
@@ -127,7 +129,9 @@ class DownloadQueue extends ChangeNotifier {
         line.kind == 'subject') {
       throw const FormatException('需要已确认的在线分集');
     }
-    final t = DownloadTask(line);
+    final t = DownloadTask(
+      cacheComments ? line : Binding({...line.data}..remove('comments')),
+    );
     if (tasks.containsKey(t.id)) return tasks[t.id]!;
     tasks[t.id] = t;
     _save(t);

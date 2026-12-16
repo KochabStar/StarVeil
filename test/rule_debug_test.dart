@@ -146,7 +146,8 @@ void main() {
     var status = 405;
     final d = lib.checkSource(
       s,
-      read: (uri) async {
+      read: (request) async {
+        final uri = request.uri;
         calls.add(uri);
         if (uri.path == '/search') return results;
         if (uri.path == '/a') return details;
@@ -301,6 +302,60 @@ void main() {
   });
 
   for (final width in [360.0, 1280.0]) {
+    for (final page in [false, true]) {
+      testWidgets('从编辑器载入${page ? '播放页' : '播放接口'}示例，预览和调试不安装 $width', (
+        tester,
+      ) async {
+        tester.view.physicalSize = Size(width, 820);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(StarVeil(lib));
+        Future<void> tap(Finder target) async {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        await tap(find.text('我的'));
+        await tap(find.text('规则设置'));
+        await tap(find.text('新建或粘贴规则'));
+        await tap(find.text(page ? '播放页示例' : '播放接口示例'));
+        expect(find.text('播放接口示例'), findsNothing);
+        await tap(find.text('校验并预览'));
+        expect(
+          find.textContaining(page ? 'POST · 表单' : 'POST · JSON'),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.textContaining(
+              page ? '同源 JSON 接口' : 'player.example.org',
+            ),
+          ),
+          findsOneWidget,
+        );
+        await tap(find.text('离线调试'));
+        await tap(find.text('载入示例'));
+        await tap(find.text('运行三步'));
+        await tester.scrollUntilVisible(
+          find.text(page ? '播放页与同源接口已解析 · HTTPS' : '播放接口已解析 · HTTPS'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text('urlPath × 1'), findsOneWidget);
+        if (page) expect(find.text('playSelector × 1'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await tap(find.text('取消'));
+        expect(lib.sources, isEmpty);
+        expect(lib.health, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets('规则调试使用样本并能临时修改字段，宽度 $width', (tester) async {
       tester.view.physicalSize = Size(width, 880);
       tester.view.devicePixelRatio = 1;
@@ -317,6 +372,7 @@ void main() {
       }
 
       await tap(find.byTooltip('来源与设置'));
+      await tap(find.text('规则管理'));
       await tap(find.text('规则调试'));
       await tap(find.text('载入示例'));
       await tap(find.text('运行三步'));
@@ -356,7 +412,8 @@ void main() {
     final calls = <String>[];
     final check = lib.checkSource(
       mixed,
-      read: (uri) async {
+      read: (request) async {
+        final uri = request.uri;
         calls.add(uri.path);
         if (uri.path == '/api/search') return apiSearch;
         if (uri.path == '/series/train') {
@@ -384,6 +441,8 @@ void main() {
     await tester.pumpWidget(StarVeil(lib));
     await tester.tap(find.byTooltip('来源与设置'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('规则管理'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('健康检测'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('健康检测'));
@@ -401,6 +460,58 @@ void main() {
     final button = find.widgetWithText(TextButton, '健康检测');
     expect(tester.widget<TextButton>(button).onPressed, isNull);
     expect(find.text('规则调试'), findsOneWidget);
+  });
+
+  testWidgets('旧版不兼容规则不会阻止启动，保留原文直到确认修正', (tester) async {
+    final valid = fixture('play-api');
+    final old = fixture('play-api').data;
+    old['searchApiConfig']['request']['bodyType'] = 'unknown';
+    final db = sqlite3.openInMemory();
+    db.execute(
+      'CREATE TABLE library (category TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(category,id))',
+    );
+    db.execute('INSERT INTO library VALUES (?, ?, ?)', [
+      'source',
+      valid.id,
+      jsonEncode(old),
+    ]);
+    final restored = Library(db);
+    addTearDown(restored.dispose);
+    expect(restored.searchable, isEmpty);
+    expect(restored.incompatibleSources[valid.id], old);
+    await tester.pumpWidget(StarVeil(restored));
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('我的'));
+    await tap(find.text('规则设置'));
+    await tap(find.textContaining('规则需修正'));
+    expect(find.text('修正规则'), findsOneWidget);
+    expect(
+      jsonDecode(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      ),
+      old,
+    );
+    await tester.enterText(find.byType(TextField), jsonEncode(valid.data));
+    await tap(find.text('校验并预览'));
+    expect(restored.searchable, isEmpty);
+    await tap(find.text('确认替换'));
+    expect(restored.incompatibleSources, isEmpty);
+    expect(restored.searchable.single.id, valid.id);
+    expect(
+      jsonDecode(
+        db
+            .select("SELECT data FROM library WHERE category='source'")
+            .single['data'],
+      ),
+      valid.data,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('未安装的导入预览只开放离线调试，退出不安装', (tester) async {

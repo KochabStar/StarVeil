@@ -18,11 +18,11 @@ class DownloadButton extends StatelessWidget {
         builder: (c) => SimpleDialog(
           title: Text('下载 · ${episode.info.label}'),
           children: [
-            const Padding(
+            Padding(
               padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
               child: Text(
                 '请选择允许离线保存的线路。下载在应用运行期间进行。',
-                style: TextStyle(color: muted),
+                style: TextStyle(color: context.muted),
               ),
             ),
             for (final b in episode.lines.where(
@@ -86,7 +86,7 @@ class DownloadPage extends StatelessWidget {
                       ),
                       Text(
                         '${job.line.routeName} · ${statusText(job.status)}',
-                        style: const TextStyle(color: muted),
+                        style: TextStyle(color: context.muted),
                       ),
                       const SizedBox(height: 10),
                       LinearProgressIndicator(
@@ -107,7 +107,7 @@ class DownloadPage extends StatelessWidget {
                       if (job.error != null)
                         Text(
                           job.error!,
-                          style: const TextStyle(color: Colors.orangeAccent),
+                          style: TextStyle(color: context.amberInk),
                         ),
                       Wrap(
                         spacing: 8,
