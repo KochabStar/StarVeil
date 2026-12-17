@@ -98,6 +98,7 @@ String _failure(RuleStep step, Object error) {
     return code == null ? 'HTTP 请求失败' : 'HTTP $code';
   }
   if (error is IOException) return '网络连接失败，请检查网络或来源状态';
+  if (error is UnresolvedVideoPage) return '页面可能需要运行脚本。调试不会运行脚本，可在播放器尝试「网页解析」';
   if (error is FormatException) {
     switch (error.message) {
       case '响应超过 2 MB':
@@ -150,6 +151,7 @@ class RuleDebugger extends ChangeNotifier {
   final Source source;
   Source? _trial;
   Source get _active => _trial ?? source;
+  Source? get trial => _trial;
   bool get modified => _trial != null;
   final ReadRule? _read;
   final MediaHead? _head;

@@ -117,7 +117,8 @@ Future<bool> previewSource(
                     ? '播放 · 直链或页面内嵌 JSON'
                     : '播放 · HTTPS 直链或静态视频标签',
               ),
-              const Text('尚未访问站点。应用不执行网页脚本，也不处理登录或交互验证。'),
+              const Text('尚未访问站点。规则调试不会执行脚本。'),
+              if (rule.offersWebView) const Text('常规解析失败后，可在播放器单次授权运行页面内联脚本。'),
             ],
             const Text('请仅使用可信且有权访问的来源。'),
           ],
@@ -158,12 +159,14 @@ class _SourceManagerState extends State<SourceManager> {
   Library get lib => widget.lib;
   bool busy = false;
   String? error;
-  void edit({Source? source, Json? draft}) {
+  void edit({Source? source, Json? draft, Source? trial}) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => RuleEditor(
           initial: source,
           draft: draft,
+          trial: trial,
+          library: lib,
           preview: (c, edited) => previewSource(c, lib, edited),
         ),
       ),
@@ -286,7 +289,7 @@ class _SourceManagerState extends State<SourceManager> {
         onTap: busy ? null : () => edit(),
         leading: const Icon(Icons.edit_note),
         title: const Text('新建或粘贴规则'),
-        subtitle: const Text('JSON 或 kazumi:// 链接'),
+        subtitle: const Text('表单、规则模板、JSON 或 kazumi:// 链接'),
         trailing: const Icon(Icons.chevron_right),
       ),
       if (busy) const LinearProgressIndicator(),
@@ -330,7 +333,20 @@ class _SourceManagerState extends State<SourceManager> {
               Wrap(
                 children: [
                   TextButton.icon(
-                    onPressed: busy ? null : () => showRuleDebug(context, s),
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            final trial = await showRuleDebug(
+                              context,
+                              s,
+                              returnTrial: true,
+                            );
+                            if (mounted &&
+                                trial != null &&
+                                lib.sources[s.id] == s) {
+                              edit(source: s, trial: trial);
+                            }
+                          },
                     icon: const Icon(Icons.code),
                     label: const Text('规则调试'),
                   ),

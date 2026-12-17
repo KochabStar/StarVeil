@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
+  "video_page.cpp"
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -35,6 +36,32 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# Pin the WebView2 SDK. Only its loader is linked into the runner.
+set(WEBVIEW_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../build/webview2-sdk")
+set(WEBVIEW_PACKAGE "${WEBVIEW_SDK}/package.zip")
+set(WEBVIEW_VERSION "1.0.2903.40")
+set(WEBVIEW_SHA "ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74")
+file(MAKE_DIRECTORY "${WEBVIEW_SDK}")
+file(DOWNLOAD
+  "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW_VERSION}/microsoft.web.webview2.${WEBVIEW_VERSION}.nupkg"
+  "${WEBVIEW_PACKAGE}" EXPECTED_HASH "SHA256=${WEBVIEW_SHA}" TLS_VERIFY ON)
+set(WEBVIEW_ROOT "${WEBVIEW_SDK}/${WEBVIEW_VERSION}")
+if(NOT EXISTS "${WEBVIEW_ROOT}/build/native/include/WebView2.h")
+  file(MAKE_DIRECTORY "${WEBVIEW_ROOT}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${WEBVIEW_PACKAGE}"
+    WORKING_DIRECTORY "${WEBVIEW_ROOT}" RESULT_VARIABLE WEBVIEW_EXTRACT_RESULT)
+  if(NOT WEBVIEW_EXTRACT_RESULT EQUAL 0)
+    message(FATAL_ERROR "Failed to unpack WebView2 SDK")
+  endif()
+endif()
+string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" WEBVIEW_ARCH)
+target_include_directories(${BINARY_NAME} SYSTEM PRIVATE "${WEBVIEW_ROOT}/build/native/include")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "${WEBVIEW_ROOT}/build/native/${WEBVIEW_ARCH}/WebView2LoaderStatic.lib"
+  "version.lib" "shlwapi.lib")
+install(FILES "${WEBVIEW_ROOT}/LICENSE.txt" "${WEBVIEW_ROOT}/NOTICE.txt"
+  DESTINATION "$<TARGET_FILE_DIR:${BINARY_NAME}>/data/webview2" COMPONENT Runtime)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

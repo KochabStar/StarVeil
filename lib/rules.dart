@@ -11,6 +11,28 @@ typedef _Chapter = ({
   String link,
 });
 
+/// 只在播放失败时供用户手动选择。诊断和历史记录不会保存页面内容。
+class UnresolvedVideoPage extends FormatException {
+  UnresolvedVideoPage._(this.rule, this.uri, this.html)
+    : super('播放页未匹配到视频或播放器配置');
+  final CatalogRule rule;
+  final Uri uri;
+  final String html;
+
+  String media(String value) {
+    if (value.length > 8192 ||
+        value.trim().isEmpty ||
+        value.contains(RegExp(r'[\x00-\x1f]'))) {
+      throw const FormatException('网页没有提供有效的视频地址');
+    }
+    final target = rule._mediaAddress(uri, value.trim());
+    if (target.origin != uri.origin) {
+      throw const FormatException('网页解析仅接受与播放页同源的 HTTPS 视频');
+    }
+    return target.toString();
+  }
+}
+
 class CatalogRule {
   CatalogRule(this.data) {
     if (data['deprecated'] == true) throw const FormatException('规则已由作者停用');
@@ -117,6 +139,11 @@ class CatalogRule {
       ? data['chapterApiConfig'] as Json
       : data;
   Json? get playApi => data['playApiConfig'] as Json?;
+  bool get offersWebView =>
+      playApi == null &&
+      data['directMedia'] != true &&
+      data['playSelector'] == null &&
+      (data['useWebview'] == null || data['useWebview'] == true);
   bool get pageBeforeApi => playApi != null && data['playSelector'] != null;
   String? get playJsonPath => (data['playJsonPath'] as String?)?.trim();
   String? get playAttribute =>
@@ -487,7 +514,22 @@ class CatalogRule {
       value = first('video[data-src], video source[data-src]', 'data-src');
     }
     trace?.call('playSelector', value.isEmpty ? 0 : 1);
-    if (value.isEmpty) throw const FormatException('播放页未匹配到视频或播放器配置');
+    if (value.isEmpty) {
+      if (offersWebView &&
+          doc.select(doc.root, 'script:not([src])').any((node) {
+            final type = doc.field(node, '.', attribute: 'type').toLowerCase();
+            return const {
+                  '',
+                  'module',
+                  'text/javascript',
+                  'application/javascript',
+                }.contains(type) &&
+                doc.field(node, '.').isNotEmpty;
+          })) {
+        throw UnresolvedVideoPage._(this, uri, body);
+      }
+      throw const FormatException('播放页未匹配到视频或播放器配置');
+    }
     if (playJsonPath case final path?) {
       // 仅剥离单条变量赋值的外壳。剩余内容必须是完整的 JSON，不执行脚本。
       final prefix = RegExp(

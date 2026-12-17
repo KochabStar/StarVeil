@@ -5,29 +5,49 @@ import 'library.dart';
 import 'rule_debug.dart';
 import 'theme.dart';
 
-Future<void> showRuleDebug(
+Future<Source?> showRuleDebug(
   BuildContext context,
   Source source, {
   Library? online,
+  bool returnTrial = false,
+  bool Function()? trialAllowed,
 }) => Navigator.of(context).push(
-  MaterialPageRoute<void>(
-    builder: (_) => RuleDebugPage(source, online: online),
+  MaterialPageRoute<Source>(
+    builder: (_) => RuleDebugPage(
+      source,
+      online: online,
+      returnTrial: returnTrial,
+      trialAllowed: trialAllowed,
+    ),
   ),
 );
 
 class RuleDebugPage extends StatefulWidget {
-  const RuleDebugPage(this.source, {super.key, this.online});
+  const RuleDebugPage(
+    this.source, {
+    super.key,
+    this.online,
+    this.returnTrial = false,
+    this.trialAllowed,
+  });
   final Source source;
   final Library? online;
+  final bool returnTrial;
+  final bool Function()? trialAllowed;
 
   @override
   State<RuleDebugPage> createState() => _RuleDebugPageState();
 }
 
 class _RuleDebugPageState extends State<RuleDebugPage> {
-  late final debug =
-      widget.online?.checkSource(widget.source) ??
-      RuleDebugger.offline(widget.source);
+  late final debug = widget.trialAllowed != null
+      ? RuleDebugger.online(
+          widget.source,
+          allowed: widget.trialAllowed!,
+          record: (_, _) {},
+        )
+      : widget.online?.checkSource(widget.source) ??
+            RuleDebugger.offline(widget.source);
   final keyword = TextEditingController();
   final playPage = TextEditingController();
   final samples = {
@@ -121,6 +141,11 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
   Future<void> editSelectors(RuleStep step) async {
     final initial = debug.selectors(step);
     final changes = <String, String>{};
+    final rerun =
+        widget.returnTrial &&
+        !debug.online &&
+        debug.ready(step) &&
+        (debug.results.containsKey(step) || samples[step]!.text.isNotEmpty);
     String? error;
     await showDialog<void>(
       context: context,
@@ -134,7 +159,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('仅在本页生效，不修改来源。应用后请重新执行此步骤。'),
+                Text(rerun ? '仅修改试调副本，应用后用当前样本重跑此步骤。' : '仅修改试调副本。应用后请重新执行此步骤。'),
                 for (final entry in initial.entries)
                   Padding(
                     padding: const EdgeInsets.only(top: 12),
@@ -164,7 +189,10 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
             FilledButton(
               onPressed: () {
                 try {
-                  if (changes.isNotEmpty) debug.trySelectors(step, changes);
+                  if (changes.isNotEmpty) {
+                    debug.trySelectors(step, changes);
+                    if (rerun) execute(step);
+                  }
                   Navigator.pop(c);
                 } on FormatException {
                   update(() => error = '请检查必填字段和选择器语法');
@@ -314,7 +342,15 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(debug.online ? '来源健康检测' : '规则调试')),
+    appBar: AppBar(
+      title: Text(
+        widget.trialAllowed != null
+            ? '在线试调'
+            : debug.online
+            ? '来源健康检测'
+            : '规则调试',
+      ),
+    ),
     body: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
@@ -327,76 +363,92 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
             final ready =
                 !busy &&
                 (!debug.online || fixed || keyword.text.trim().isNotEmpty);
-            return ListView(
+            return SingleChildScrollView(
               padding: const EdgeInsets.all(18),
-              children: [
-                Text(
-                  widget.source.type,
-                  style: TextStyle(
-                    color: context.mint,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                if (fixed)
-                  const Text('使用已导入的 JSON 目录。前三步只在本机检查作品、分集和直链格式。')
-                else if (debug.online) ...[
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Text(
-                    '搜索关键词将发送给 ${Uri.parse(widget.source.search!).host}。连续检测会使用首部作品的首条资源，按规则请求搜索、分集和播放页或接口。媒体响应需单独检测。',
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: keyword,
-                    enabled: !busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: const InputDecoration(labelText: '检测关键词'),
-                    onChanged: (_) => debug.reset(),
-                  ),
-                ] else
-                  const Text(
-                    '离线运行，不联网或保存样本。请粘贴对应的 HTML 或 JSON（每步最多 2 MB）。内置样本与项目示例规则配套。',
-                  ),
-                if (widget.online?.private == true)
-                  const Text('无痕观看期间不计入检测统计。'),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: ready
-                          ? () => execute(RuleStep.search, all: true)
-                          : null,
-                      icon: const Icon(Icons.play_circle_outline),
-                      label: Text(debug.online ? '检测前三步' : '运行三步'),
+                    widget.source.type,
+                    style: TextStyle(
+                      color: context.mint,
+                      fontWeight: FontWeight.bold,
                     ),
-                    if (!debug.online && !fixed)
-                      OutlinedButton(
-                        onPressed: busy ? null : fillSamples,
-                        child: const Text('载入示例'),
-                      ),
-                    if (debug.modified)
-                      TextButton(
-                        onPressed: busy ? null : debug.restoreSelectors,
-                        child: const Text('恢复原选择器'),
-                      ),
-                    if (debug.running case final running?)
-                      TextButton(
-                        onPressed: () => debug.reset(running),
-                        child: const Text('停止检测'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                if (debug.running case final step?)
-                  Text(
-                    '正在检测 · ${step.label}',
-                    style: TextStyle(color: context.mint),
                   ),
-                for (final step in RuleStep.values)
-                  if (debug.online || step != RuleStep.media) stage(step),
-              ],
+                  const SizedBox(height: 10),
+                  if (widget.trialAllowed != null)
+                    Text(
+                      '本次使用编辑中的规则，不计入健康统计。请核对请求域名后再执行。\n${widget.source.domains.join('\n')}',
+                    ),
+                  if (fixed)
+                    const Text('使用已导入的 JSON 目录。前三步只在本机检查作品、分集和直链格式。')
+                  else if (debug.online) ...[
+                    Text(
+                      '搜索关键词将发送给 ${Uri.parse(widget.source.search!).host}。连续检测会使用首部作品的首条资源，按规则请求搜索、分集和播放页或接口。媒体响应需单独检测。',
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: keyword,
+                      enabled: !busy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(labelText: '检测关键词'),
+                      onChanged: (_) => debug.reset(),
+                    ),
+                  ] else
+                    const Text(
+                      '离线运行，不联网或保存样本。请粘贴对应的 HTML 或 JSON（每步最多 2 MB）。内置样本与项目示例规则配套。',
+                    ),
+                  if (widget.trialAllowed == null &&
+                      widget.online?.private == true)
+                    const Text('无痕观看期间不计入检测统计。'),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: ready
+                            ? () => execute(RuleStep.search, all: true)
+                            : null,
+                        icon: const Icon(Icons.play_circle_outline),
+                        label: Text(debug.online ? '检测前三步' : '运行三步'),
+                      ),
+                      if (!debug.online && !fixed)
+                        OutlinedButton(
+                          onPressed: busy ? null : fillSamples,
+                          child: const Text('载入示例'),
+                        ),
+                      if (debug.modified && widget.returnTrial)
+                        OutlinedButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () => Navigator.pop(context, debug.trial),
+                          icon: const Icon(Icons.edit_outlined),
+                          label: const Text('带回编辑器'),
+                        ),
+                      if (debug.modified)
+                        TextButton(
+                          onPressed: busy ? null : debug.restoreSelectors,
+                          child: const Text('恢复原选择器'),
+                        ),
+                      if (debug.running case final running?)
+                        TextButton(
+                          onPressed: () => debug.reset(running),
+                          child: const Text('停止检测'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  if (debug.running case final step?)
+                    Text(
+                      '正在检测 · ${step.label}',
+                      style: TextStyle(color: context.mint),
+                    ),
+                  for (final step in RuleStep.values)
+                    if (debug.online || step != RuleStep.media) stage(step),
+                ],
+              ),
             );
           },
         ),

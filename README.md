@@ -13,7 +13,9 @@ Flutter 番剧客户端，已开始接入 M1 功能。无需登录即可查看 B
 
 ## 快速添加来源
 
-进入「我的 → 规则设置」或「设置 → 规则管理」，选择「导入规则文件」「添加订阅或仓库」或「新建或粘贴规则」。支持 StarVeil JSON v1、部分 Kazumi XPath / API 规则和 CSS 选择器。搜索目录后进入作品详情点击「加载分集」。在空白编辑器点「播放接口示例」或「播放页示例」，再选「校验并预览 → 离线调试 → 载入示例 → 运行三步」，可在安装前用本地样本检查搜索、选集与播放地址解析。规则样例、混合解析、订阅更新与回退见[规则与订阅指南](docs/rules.md)。
+进入「我的 → 规则设置」或「设置 → 规则管理」，选择「导入规则文件」「添加订阅或仓库」或「新建或粘贴规则」。支持 StarVeil JSON v1、部分 Kazumi XPath / API 规则和 CSS 选择器。搜索目录后进入作品详情点击「加载分集」。
+
+新建时可切到「表单」，选一个模板按分区填写，也可直接粘贴 JSON。建议先用「播放页示例 → 离线试调 → 载入示例 → 运行三步」检查解析过程。调整选择器后点「带回编辑器 → 另存为」即可预览副本。在线试调需要手动执行，分享前请核对敏感参数提示。详见[规则与订阅指南](docs/rules.md)。
 
 ## 界面和功能对照
 
@@ -42,7 +44,7 @@ Flutter 番剧客户端，已开始接入 M1 功能。无需登录即可查看 B
 | 弹幕 | 滚动、顶部、底部三种模式，支持规则内弹幕、本机 JSON / XML、按剧集手动匹配弹弹play。显示样式与屏蔽词存于本机 |
 | 播放 | `media_kit` / libmpv，全屏、快捷键、手势定位、进度条、倍速、音轨、字幕、跳片头片尾、自动连播、硬件解码开关和三档 Anime4K。相同剪辑可在打开失败时尝试下一条线路，其他剪辑需用户确认试播 |
 
-Bangumi 账号同步和弹弹play 选集流程已使用模拟响应验证，尚未连接真实账号测试。弹弹play 需要单独的应用授权。选集支持静态网页、嵌套 JSON 和分隔字符串。播放支持延迟加载标签、页面内嵌 JSON、固定播放接口和由页面指定的同源 JSON 接口。需要在浏览器中执行脚本的播放器、影视 CMS 和多端自动同步仍未支持。播放中途的断网恢复、Android 文件长期访问权限、不同设备的编码与外挂字幕支持仍需实测。未实现完整 PRD 的全部发布条件。
+Bangumi 账号同步和弹弹play 选集流程已使用模拟响应验证，尚未连接真实账号测试。弹弹play 需要单独的应用授权。选集支持静态网页、嵌套 JSON 和分隔字符串。播放支持延迟加载标签、页面内嵌 JSON、固定播放接口和由页面指定的同源 JSON 接口。部分播放页可手动使用[网页解析](docs/rules.md#webview)。依赖外部脚本、登录或交互验证的页面、影视 CMS 和多端自动同步仍未支持。播放中途的断网恢复、Android 文件长期访问权限、不同设备的编码与外挂字幕支持仍需实测。未实现完整 PRD 的全部发布条件。
 
 ## 追更与更新提醒
 
@@ -92,6 +94,12 @@ Bangumi 账号同步和弹弹play 选集流程已使用模拟响应验证，尚�
 放送表缓存 2 小时，榜单和详情缓存 6 小时，最多保存 160 条公开响应。刷新失败时可回退到已有资料。缓存不包含图片文件，离线时不保证显示原海报。Bangumi 搜索词及搜索结果不写入查询缓存，无痕观看期间不新增资料缓存，主动收藏仍然保留。第三方服务可能记录访问。
 
 接口依据 [Bangumi API](https://github.com/bangumi/api) 的 `/calendar`、`/v0/subjects`、`/v0/subjects/{id}` 与实验性 `/v0/search/subjects`。开发构建采用 `app.starveil/StarVeil/0.1.0` 标识。对外分发前请按[官方 User-Agent 说明](https://github.com/bangumi/api/blob/master/docs-raw/user%20agent.md)通过 `--dart-define=BANGUMI_USER_AGENT=...` 设置开发者标识、应用名、版本和项目主页。`test/bangumi_test.dart` 使用模拟响应，测试过程不依赖线上 API。
+
+### 播放页需要运行脚本时
+
+同版线路均未能播放时，如果默认规则识别到内联脚本，可点「网页解析」，核对域名后选「仅本次允许」。应用会在系统 WebView 中处理已经读取的 HTML，等待页面生成与播放页同源的 HTTPS 视频地址。只对可信且有权访问的来源使用。导入、调试、预加载和下载均不会自动执行脚本。
+
+Windows 需要可用的 Microsoft Edge WebView2 运行时，Android 使用系统 WebView。已在 Windows 用本机样本验证脚本生成地址和取消授权，Android 尚未真机验证。
 
 ## StarVeil JSON v1 来源格式
 
@@ -147,6 +155,8 @@ Bangumi 账号同步和弹弹play 选集流程已使用模拟响应验证，尚�
 
 ## 从源码运行
 
+Windows 首次构建会从 NuGet 下载固定版本的 Microsoft.Web.WebView2 SDK（1.0.2903.40），校验 SHA-256 后缓存在 `build/webview2-sdk`。发行目录 `data/webview2` 包含 SDK 许可证和第三方声明。运行时无需另装开发包。
+
 本机验证环境为 Flutter 3.50.3、Dart 3.14.3、Visual Studio 2026 和 Android SDK 36。`flutter doctor` 可检查平台依赖。Windows 版 Flutter 在安装原生插件时需要能创建插件目录链接，本机使用构建目录下的目录联接。若当前环境已经完成依赖解析，可用 `--no-pub` 复用现有配置。
 
 ```sh
@@ -175,7 +185,7 @@ $sample = (Resolve-Path "build/player-check.mp4").Path
 $hls = (Resolve-Path "build/segments.m3u8").Path
 $config = @{ SAMPLE = $sample; HLS = $hls } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $PWD 'build/playback.env.json'), $config)
-flutter test --no-pub -d windows --dart-define-from-file=build/playback.env.json -r expanded "integration_test/playback_test.dart" "integration_test/enhancement_test.dart"
+flutter test --no-pub -d windows --dart-define-from-file=build/playback.env.json -r expanded "integration_test/playback_test.dart" "integration_test/enhancement_test.dart" "integration_test/video_page_test.dart"
 ```
 
 ## 设计资料

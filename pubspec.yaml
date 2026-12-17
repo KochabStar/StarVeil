@@ -34,5 +34,9 @@ flutter:
   uses-material-design: true
   assets:
     - assets/anime4k/
+    - examples/xpath.json
+    - examples/css.json
+    - examples/api.json
+    - examples/source.json
     - examples/play-api.json
     - examples/play-page.json

@@ -19,6 +19,7 @@ import 'enhancement.dart';
 import 'playback_options.dart';
 import 'library.dart';
 import 'theme.dart';
+import 'video_page.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage(this.lib, this.episode, {super.key});
@@ -42,6 +43,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Duration? dragging;
   bool ready = false, done = false, failed = false, manual = false;
   String? ruleFailure;
+  ({UnresolvedVideoPage page, Binding line})? webPage;
   int session = 0;
   final attempted = <String>{};
   final subscriptions = <StreamSubscription>[];
@@ -233,6 +235,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     episode = ep;
     options = lib.optionsFor(ep.info.group);
     triedPreload = false;
+    webPage = null;
+    ruleFailure = null;
     resetComments();
     original = null;
     beforeTrial = null;
@@ -256,6 +260,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     final option = options.where((b) => !attempted.contains(b.key)).firstOrNull;
     if (option == null) {
+      if (webPage case final fallback?) {
+        line = fallback.line;
+        ruleFailure = '播放页可能需要运行脚本';
+      }
       failed = true;
       ready = false;
       release();
@@ -299,10 +307,31 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     tryNext();
   }
 
-  Future<void> load(Binding b, Duration from) async {
+  Future<void> renderWebPage() async {
+    final fallback = webPage, token = session;
+    if (fallback == null) return;
+    final page = fallback.page, selected = fallback.line;
+    final source = lib.sources[selected.source];
+    if (source == null || !lib.current(source) || source.rule != page.rule) {
+      notice('来源已更改，请重新选择线路');
+      return;
+    }
+    final address = await showVideoPage(context, lib, source, page);
+    if (!mounted ||
+        token != session ||
+        address == null ||
+        !foreground ||
+        !lib.current(source)) {
+      return;
+    }
+    await load(selected, position, webAddress: address);
+  }
+
+  Future<void> load(Binding b, Duration from, {String? webAddress}) async {
     release();
     final token = session;
     ruleFailure = null;
+    if (attempted.isEmpty || webAddress != null) webPage = null;
     attempted.add(b.key);
     line = b;
     embedded = b.comments
@@ -380,7 +409,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     try {
       if (!reuse) {
-        final address = await lib.address(b);
+        final address = webAddress ?? await lib.address(b);
         if (!mounted || session != token) return;
         await p.open(Media(address), play: false);
       }
@@ -413,6 +442,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       timeout?.cancel();
       setState(() {
         ready = true;
+        webPage = null;
       });
       if (preferredMode != UpscaleMode.off) {
         unawaited(applyUpscale(preferredMode, automatic: true));
@@ -432,7 +462,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         }
       }
     } on FormatException catch (e) {
-      if (mounted && token == session) ruleFailure = e.message;
+      if (mounted && token == session) {
+        ruleFailure = e.message;
+        if (e is UnresolvedVideoPage &&
+            (Platform.isWindows || Platform.isAndroid)) {
+          // 先尝试同版其他线路，全部失败后再提供手动解析。
+          webPage ??= (page: e, line: b);
+        }
+      }
       failure(token);
     } catch (_) {
       failure(token);
@@ -977,6 +1014,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   tryNext();
                 },
                 child: const Text('重试'),
+              ),
+            if (failed && webPage != null)
+              OutlinedButton.icon(
+                onPressed: renderWebPage,
+                icon: const Icon(Icons.web_rounded),
+                label: const Text('网页解析'),
               ),
             if (failed && episode.info.local)
               OutlinedButton(

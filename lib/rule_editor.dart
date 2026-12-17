@@ -4,15 +4,24 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'catalog.dart';
+import 'library.dart';
+import 'rule_debug_ui.dart';
+import 'rule_draft.dart';
+import 'rule_form.dart';
 import 'theme.dart';
 
 /// 粘贴的内容仅在本机解码。一个链接对应一个 JSON 对象，批量安装逐条确认。
-List<Source> readRuleText(String input) {
+String _checkedText(String input) {
   final text = input.trim();
   if (text.isEmpty) throw const FormatException('请先填写规则');
   if (utf8.encode(text).length > ruleResponseLimit) {
     throw const FormatException('规则内容不能超过 2 MB');
   }
+  return text;
+}
+
+List<Source> readRuleText(String input) {
+  final text = _checkedText(input);
   final scheme = RegExp('kazumi://', caseSensitive: false);
   final links = scheme.matchAsPrefix(text) != null;
   // 聊天软件会在长链接中插入换行，只有下一段协议头才表示新规则。
@@ -53,10 +62,14 @@ class RuleEditor extends StatefulWidget {
     super.key,
     this.initial,
     this.draft,
+    this.trial,
+    this.library,
     required this.preview,
   });
   final Source? initial;
   final Json? draft;
+  final Source? trial;
+  final Library? library;
   final Future<bool> Function(BuildContext, Source) preview;
 
   @override
@@ -64,12 +77,12 @@ class RuleEditor extends StatefulWidget {
 }
 
 class _RuleEditorState extends State<RuleEditor> {
+  late final original =
+      widget.trial?.data ?? widget.initial?.data ?? widget.draft;
   late final input = TextEditingController(
-    text: widget.initial == null && widget.draft == null
-        ? ''
-        : const JsonEncoder.withIndent('  ')
-              .convert(widget.initial?.data ?? widget.draft),
+    text: original == null ? '' : ruleJson.convert(original),
   );
+  late RuleDraft? form = widget.trial == null ? null : RuleDraft(original!);
   String? error;
   List<Source> batch = const [];
   final installed = <String>{};
@@ -94,25 +107,165 @@ class _RuleEditorState extends State<RuleEditor> {
     try {
       final text = await DefaultAssetBundle.of(context)
           .loadString('examples/$file.json', cache: false);
-      if (!mounted || input.text.isNotEmpty) return;
+      if (!mounted || input.text.isNotEmpty || form?.unchanged == false) return;
       input.text = text;
-      setState(() => error = null);
+      setState(() {
+        if (form != null) form = RuleDraft(jsonDecode(text) as Json);
+        error = null;
+      });
     } on FlutterError {
       if (mounted) setState(() => error = '无法打开示例，请重新安装应用');
     }
   }
 
-  void parse() {
+  void changed() {
+    if (error != null) setState(() => error = null);
+  }
+
+  void switchMode() {
     try {
-      final list = readRuleText(input.text);
+      if (form != null) {
+        if (!form!.unchanged) input.text = ruleJson.convert(form!.build());
+        form = null;
+      } else {
+        final raw = input.text.trim();
+        if (raw.isEmpty) {
+          form = RuleDraft({});
+        } else if (raw.startsWith('{')) {
+          form = RuleDraft(jsonDecode(_checkedText(raw)) as Json);
+        } else {
+          final list = readRuleText(raw);
+          if (list.length != 1) {
+            throw const FormatException('表单一次编辑一条规则。批量导入请使用 JSON 模式。');
+          }
+          form = RuleDraft(list.single.data);
+        }
+      }
+      setState(() => error = null);
+    } on FormatException catch (e) {
+      setState(() => error = e.message);
+    }
+  }
+
+  void parse([Future<void> Function(Source)? action]) {
+    try {
+      final list = readRuleText(
+        form == null ? input.text : jsonEncode(form!.build()),
+      );
       if (list.length == 1) {
-        preview(list.single);
+        (action ?? preview)(list.single);
+      } else if (action != null) {
+        throw const FormatException('请先选择单条规则进行试调或另存。');
       } else {
         setState(() => batch = list);
       }
     } on FormatException catch (e) {
       setState(() => error = e.message);
     }
+  }
+
+  Future<void> offline(Source source) async {
+    final trial = await showRuleDebug(context, source, returnTrial: true);
+    if (!mounted || trial == null) return;
+    setState(() {
+      input.text = ruleJson.convert(trial.data);
+      if (form != null) form = RuleDraft(trial.data);
+      error = null;
+    });
+  }
+
+  Future<void> online(Source source) async {
+    final lib = widget.library!;
+    final original = widget.initial;
+    final existing = lib.sources[source.id];
+    bool allowed() =>
+        (original == null || lib.current(original)) &&
+        lib.sources[source.id] == existing &&
+        !lib.disabled.contains(source.id) &&
+        !lib.incompatibleSources.containsKey(source.id);
+    if (!allowed() || widget.draft != null) {
+      setState(() => error = '来源已停用、已变更或需修正，请先使用离线试调。');
+      return;
+    }
+    await showRuleDebug(context, source, online: lib, trialAllowed: allowed);
+  }
+
+  Future<void> saveAs(Source source) async {
+    final native = source.rule == null;
+    var name = '${source.name} 副本';
+    var id = native ? '${source.id}.copy' : '';
+    String? problem;
+    final copy = await showDialog<Source>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('另存为新来源'),
+          scrollable: true,
+          content: SizedBox(
+            width: 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('副本需使用新的来源标识，确认添加后生效。原规则及其订阅保持不变。'),
+                const SizedBox(height: 16),
+                TextFormField(
+                  initialValue: name,
+                  decoration: const InputDecoration(labelText: '副本名称'),
+                  onChanged: (v) => name = v.trim(),
+                ),
+                if (native) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    initialValue: id,
+                    decoration: const InputDecoration(labelText: '副本 ID'),
+                    onChanged: (v) => id = v.trim(),
+                  ),
+                ],
+                if (problem != null)
+                  Text(
+                    problem!,
+                    style: TextStyle(color: context.palette.error),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                try {
+                  final next = readRuleText(
+                    jsonEncode({
+                      ...source.data,
+                      'name': name,
+                      if (native) 'id': id,
+                    }),
+                  ).single;
+                  if (next.id == source.id ||
+                      next.id == widget.initial?.id ||
+                      widget.library?.sources.containsKey(next.id) == true ||
+                      widget.library?.incompatibleSources.containsKey(
+                            next.id,
+                          ) ==
+                          true) {
+                    throw FormatException(native ? '请使用新的来源 ID' : '请使用新的来源名称');
+                  }
+                  Navigator.pop(c, next);
+                } on FormatException catch (e) {
+                  update(() => problem = e.message);
+                }
+              },
+              child: const Text('预览副本'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && copy != null) await preview(copy);
   }
 
   Future<void> copy() async {
@@ -125,12 +278,23 @@ class _RuleEditorState extends State<RuleEditor> {
         source.rule!.playApi == null &&
         !source.data.containsKey('playAttribute') &&
         !source.data.containsKey('playSelector');
+    final warnings = ruleShareWarnings(source.data);
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text(link ? '复制规则链接？' : '复制规则 JSON？'),
-        content: const Text(
-          '将已安装的完整规则复制到系统剪贴板，不包含未保存的编辑。请先确认规则内没有私人地址、口令或临时参数。',
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (warnings.isNotEmpty)
+              Text(
+                '检测到${warnings.join('、')}，建议取消并清理后再分享。',
+                style: TextStyle(color: context.palette.error),
+              ),
+            const Text('将已安装的完整规则复制到系统剪贴板，不包含未保存的编辑。请先确认规则内没有私人地址、口令或临时参数。'),
+          ],
         ),
         actions: [
           TextButton(
@@ -139,7 +303,7 @@ class _RuleEditorState extends State<RuleEditor> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: const Text('确认复制'),
+            child: Text(warnings.isEmpty ? '确认复制' : '仍然复制'),
           ),
         ],
       ),
@@ -183,89 +347,162 @@ class _RuleEditorState extends State<RuleEditor> {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 860),
-          child: ListView(
-            padding: const EdgeInsets.all(16),
+          child: Column(
             children: [
-              if (batch.isNotEmpty) ...[
-                Text(
-                  '已确认 ${installed.length} / ${batch.length} 条，请逐条核对域名和替换范围。',
-                ),
-                for (final source in batch)
-                  ListTile(
-                    title: Text(source.name),
-                    subtitle: Text(source.type),
-                    trailing: Icon(
-                      installed.contains(source.id)
-                          ? Icons.check
-                          : Icons.chevron_right,
-                    ),
-                    onTap: installed.contains(source.id)
-                        ? null
-                        : () => preview(source),
-                  ),
-                TextButton(
-                  onPressed: () => setState(() {
-                    batch = const [];
-                    installed.clear();
-                  }),
-                  child: const Text('返回编辑'),
-                ),
-              ] else ...[
-                Text(
-                  '可输入单条 JSON、JSON 数组或每行一条 kazumi:// 链接。只有确认预览后才会写入本机。',
-                  style: TextStyle(color: context.muted),
-                ),
-                if (widget.initial == null && widget.draft == null)
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: input,
-                    builder: (context, value, _) => value.text.isNotEmpty
-                        ? const SizedBox.shrink()
-                        : Wrap(
-                            spacing: 8,
-                            children: [
-                              TextButton.icon(
-                                onPressed: () => loadExample('play-api'),
-                                icon: const Icon(Icons.data_object_rounded),
-                                label: const Text('播放接口示例'),
+              Expanded(
+                child: SingleChildScrollView(
+                  key: ValueKey((form != null, batch.isNotEmpty)),
+                  padding: const EdgeInsets.all(16),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (batch.isNotEmpty) ...[
+                        Text(
+                          '已确认 ${installed.length} / ${batch.length} 条，请逐条核对域名和替换范围。',
+                        ),
+                        for (final source in batch)
+                          ListTile(
+                            title: Text(source.name),
+                            subtitle: Text(source.type),
+                            trailing: Icon(
+                              installed.contains(source.id)
+                                  ? Icons.check
+                                  : Icons.chevron_right,
+                            ),
+                            onTap: installed.contains(source.id)
+                                ? null
+                                : () => preview(source),
+                          ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            batch = const [];
+                            installed.clear();
+                          }),
+                          child: const Text('返回编辑'),
+                        ),
+                      ] else ...[
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SegmentedButton<bool>(
+                            showSelectedIcon: false,
+                            segments: const [
+                              ButtonSegment(
+                                value: true,
+                                icon: Icon(Icons.tune),
+                                label: Text('表单'),
                               ),
-                              TextButton.icon(
-                                onPressed: () => loadExample('play-page'),
-                                icon: const Icon(Icons.web_rounded),
-                                label: const Text('播放页示例'),
+                              ButtonSegment(
+                                value: false,
+                                icon: Icon(Icons.code),
+                                label: Text('JSON'),
                               ),
                             ],
+                            selected: {form != null},
+                            onSelectionChanged: (_) => switchMode(),
                           ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (widget.initial == null && widget.draft == null)
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: input,
+                            builder: (context, value, _) =>
+                                value.text.isNotEmpty ||
+                                    form?.unchanged == false
+                                ? const SizedBox.shrink()
+                                : Wrap(
+                                    spacing: 8,
+                                    children: [
+                                      for (final template in const {
+                                        'play-api': '播放接口示例',
+                                        'play-page': '播放页示例',
+                                        'xpath': 'XPath 模板',
+                                        'css': 'CSS 模板',
+                                        'api': 'API 模板',
+                                        'source': 'JSON v1 模板',
+                                      }.entries)
+                                        TextButton(
+                                          onPressed: () =>
+                                              loadExample(template.key),
+                                          child: Text(template.value),
+                                        ),
+                                    ],
+                                  ),
+                          ),
+                        if (form case final draft?)
+                          RuleForm(
+                            draft,
+                            key: ObjectKey(draft),
+                            onChanged: draft.unchanged && input.text.isEmpty
+                                ? () => setState(() => error = null)
+                                : changed,
+                          )
+                        else ...[
+                          Text(
+                            '可输入单条 JSON、JSON 数组或每行一条 kazumi:// 链接。只有确认预览后才会写入本机。',
+                            style: TextStyle(color: context.muted),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: input,
+                            minLines: 8,
+                            maxLines: 18,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13,
+                            ),
+                            decoration: const InputDecoration(
+                              hintText: '在这里输入或粘贴规则',
+                            ),
+                            onChanged: (_) => changed(),
+                          ),
+                        ],
+                      ],
+                    ],
                   ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: input,
-                  minLines: 8,
-                  maxLines: 18,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-                  decoration: const InputDecoration(hintText: '在这里输入或粘贴规则'),
-                  onChanged: (_) {
-                    if (error != null) setState(() => error = null);
-                  },
                 ),
+              ),
+              if (batch.isEmpty) ...[
                 if (error != null)
                   Padding(
-                    padding: const EdgeInsets.only(top: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(
                       error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: context.palette.error),
                     ),
                   ),
-                const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: parse,
-                    icon: const Icon(Icons.fact_check_outlined),
-                    label: const Text('校验并预览'),
+                const Divider(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        onPressed: () => parse(offline),
+                        child: const Text('离线试调'),
+                      ),
+                      if (widget.library != null)
+                        TextButton(
+                          onPressed: () => parse(online),
+                          child: const Text('在线试调'),
+                        ),
+                      TextButton(
+                        onPressed: () => parse(saveAs),
+                        child: const Text('另存为'),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () => parse(),
+                        icon: const Icon(Icons.fact_check_outlined),
+                        label: const Text('校验并预览'),
+                      ),
+                    ],
                   ),
                 ),
               ],

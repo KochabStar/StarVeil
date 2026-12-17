@@ -244,9 +244,11 @@ class Library extends ChangeNotifier {
       if (!current(source)) throw const FormatException('来源已更改，请重新选择线路');
     }
 
-    final address = await source.rule!.resolve(b, (request) {
+    final address = await source.rule!.resolve(b, (request) async {
       checkSourceVersion();
-      return readRule(request);
+      final body = await readRule(request);
+      checkSourceVersion();
+      return body;
     });
     checkSourceVersion();
     return address;

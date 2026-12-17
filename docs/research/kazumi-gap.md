@@ -2,14 +2,14 @@
 
 2026-12-16 核对。[Kazumi 2.5.0](https://github.com/Predidit/Kazumi/releases/tag/2.5.0) 发布于 2026-12-13。下文按该标签的官方说明、界面截图和源码，对照 StarVeil 0.1.0+1 当前 Flutter 工程。没有安装 Kazumi 实测，也没有用真实账号或第三方站点衡量成功率。优先级是产品建议。
 
-**最值得先补的是从找到番剧到成功播放的流程。** 目前已支持 GET、JSON 或表单 POST，以及页面数据和播放接口提供的动态地址。只有脚本运行后才出现视频地址的页面仍无法播放。其次是换设备后能否自动接着看，以及追番时能否少做几次重复操作。
+**最值得先补的是从找到番剧到成功播放的流程。** 目前已支持 GET、JSON 或表单 POST，以及页面数据和播放接口提供的动态地址。播放器支持单次授权运行内联脚本，仍无法处理依赖外部脚本或交互的播放页。其次是换设备后能否自动接着看，以及追番时能否少做几次重复操作。
 
 ## 按使用场景对照
 
 | 场景 | StarVeil 已能做什么 | 对照 Kazumi 还差什么 | 建议 |
 |---|---|---|---|
-| 接入规则 | [JSON 编辑器](../../lib/rule_editor.dart)、文件与批量粘贴、手动分享 `kazumi://`、HTTPS 订阅和仓库、预览、回退、调试与健康检测 | [Kazumi 编辑器](https://github.com/Predidit/Kazumi/tree/2.5.0/lib/pages/plugin_editor)还有分字段配置与更完整的规则模板。StarVeil 尚未注册系统深链 | P1 |
-| 搜到后能播放 | XPath、CSS、嵌套与分隔字符串 JSON、[GET 与 POST](../../lib/rule_request.dart)、HTTPS 直链、延迟加载标签、内嵌 JSON、固定或页面指定的同源播放接口 | Kazumi 另有 [WebView 播放页](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/services/video_source/webview_video_source_service.dart)。StarVeil 不执行脚本，仅支持部分[请求配置](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/plugins/api_rule_config.dart)，详见[规则指南](../rules.md) | P0 |
+| 接入规则 | [表单与 JSON 编辑器](../../lib/rule_editor.dart)、六种模板、文件与批量粘贴、手动分享 `kazumi://`、HTTPS 订阅和仓库、预览、回退、调试与健康检测 | StarVeil 尚未注册系统深链。复杂请求体和原生分集数组仍需填写 JSON | P1 |
+| 搜到后能播放 | XPath、CSS、嵌套与分隔字符串 JSON、[GET 与 POST](../../lib/rule_request.dart)、HTTPS 直链、延迟加载标签、内嵌 JSON、固定或页面指定的同源播放接口、[单次授权网页解析](../rules.md#webview) | Kazumi 的 [WebView 播放页](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/services/video_source/webview_video_source_service.dart)覆盖更多动态页面。StarVeil 限于内联脚本生成的同源视频地址，仅支持部分[请求配置](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/plugins/api_rule_config.dart)，详见[规则指南](../rules.md) | P0 |
 | 发现新番 | 按周放送、动画排名、关键词搜索。榜单与搜索各取首批 20 条 | [热门番组和标签浏览](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/popular/popular_page.dart)、翻页、[题材、放送时间、评分与排名筛选](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/search/search_filter_sheet.dart)、[截图识番](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/search/image_search_page.dart) | P1，识图可后置 |
 | 了解一部番、管理追番 | 封面、别名、简介、评分、排名、首播和集数。可收藏、追更、看正片进度 | [角色、制作人员、关联作品、评论和个人评价](https://github.com/Predidit/Kazumi/tree/2.5.0/lib/pages/info)，以及[追番分类和排序](https://github.com/Predidit/Kazumi/tree/2.5.0/lib/pages/collect)。本机尚无完整的想看、在看、看过、搁置、抛弃状态管理 | P1 |
 | 换设备续看 | [WebDAV](../../lib/backup_ui.dart) 手动备份、预览合并、撤销。[Bangumi](../../lib/bangumi_sync_ui.dart) 按作品确认导入或写入收藏和已看集 | [WebDAV 自动同步进度、历史和弹幕屏蔽词](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/settings/sync/webdav_sync_page.dart)，以及[追番状态变化时同步 Bangumi](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/settings/sync/bangumi_sync_page.dart)。本机退出后需要重新连接账号 | P1 |
@@ -21,8 +21,8 @@
 
 ## 建议的交付顺序
 
-1. **补齐规则兼容性。** [播放接口示例](../../examples/play-api.json)和[两步播放页示例](../../examples/play-page.json)可以在编辑器内试跑。后续用获授权的样例评估仅在脚本运行后才能解析的页面，分别验证桌面和移动端的权限隔离与资源释放。
-2. **降低规则维护成本。** 增加分字段编辑和试调结果另存，分享前辅助识别需去除的私密参数。
+1. **补齐规则兼容性。** [播放接口示例](../../examples/play-api.json)和[两步播放页示例](../../examples/play-page.json)可以在编辑器内试跑。Windows 已用本机样本验证 WebView2 解析和网络限制。仍需在 Android 设备上验证系统 WebView 的运行和释放，并用获授权的样例评估实际兼容率。
+2. **降低规则维护成本。** 已支持分字段编辑、试调后另存和分享前风险提示。后续可用获授权的复杂规则核对请求体、分集模板和提示覆盖范围。
 3. **缩短追番和续播路径。** 增加分页和筛选、追番分类、可选同步。用两台设备验证同集同剪辑的秒级续播、离线冲突和无痕关闭上报。Bangumi 处理条目与章节，秒级位置交给 WebDAV。
 
 ## 已有能力和验证边界
