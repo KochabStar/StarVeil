@@ -6,6 +6,8 @@ import 'catalog.dart';
 import 'library.dart';
 import 'rule_debug_ui.dart';
 import 'rule_editor.dart';
+import 'site_browser.dart';
+import 'site_player.dart';
 import 'theme.dart';
 
 class RepositoryRule {
@@ -117,6 +119,12 @@ Future<bool> previewSource(
                     ? '播放 · 直链或页面内嵌 JSON'
                     : '播放 · HTTPS 直链或静态视频标签',
               ),
+              if (rule.data['preferSitePlayer'] == true)
+                const Text('打开分集时优先提供网页播放，联网加载原站前需确认。'),
+              if (rule.frameSelector != null)
+                Text(
+                  '内嵌播放器 · 额外读取一层 iframe · ${rule.frameOrigin ?? '仅限与播放页同源'}',
+                ),
               const Text('尚未访问站点。规则调试不会执行脚本。'),
               if (rule.offersWebView) const Text('常规解析失败后，可在播放器单次授权运行页面内联脚本。'),
             ],
@@ -362,6 +370,22 @@ class _SourceManagerState extends State<SourceManager> {
                     onPressed: busy ? null : () => edit(source: s),
                     icon: const Icon(Icons.edit_outlined),
                   ),
+                  if (s.rule != null)
+                    TextButton.icon(
+                      onPressed: busy || !lib.current(s)
+                          ? null
+                          : () => showSourceSite(context, lib, s),
+                      icon: const Icon(Icons.open_in_browser),
+                      label: const Text('原站登录与验证'),
+                    ),
+                  if (s.rule != null)
+                    IconButton(
+                      tooltip: '清除本站网页数据',
+                      onPressed: busy
+                          ? null
+                          : () => clearSiteData(context, lib, s),
+                      icon: const Icon(Icons.cleaning_services_outlined),
+                    ),
                   if (lib.subscriptions[s.id] case final url?)
                     TextButton.icon(
                       onPressed: busy

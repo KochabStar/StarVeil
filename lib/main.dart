@@ -24,8 +24,11 @@ import 'local_videos.dart';
 import 'my_page.dart';
 import 'player.dart';
 import 'posters.dart';
+import 'rule_editor.dart';
 import 'theme.dart';
 import 'subscriptions.dart';
+import 'site_browser.dart';
+import 'window_frame.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -86,6 +89,9 @@ class _LibraryStartupState extends State<LibraryStartup> {
         debugShowCheckedModeBanner: false,
         theme: appTheme(),
         home: Scaffold(
+          appBar: Platform.isWindows
+              ? windowBar(title: const SizedBox.shrink())
+              : null,
           body: Center(
             child: result.hasError
                 ? SingleChildScrollView(
@@ -167,6 +173,17 @@ Future<void> play(BuildContext context, Library lib, Episode episode) async {
   await showPage(context, PlayerPage(lib, episode));
 }
 
+Future<void> playEpisodePage(
+  BuildContext context,
+  Library lib,
+  Episode episode,
+) async {
+  final result = await playFromSite(context, lib, episode);
+  if (context.mounted && result != null) {
+    await showPage(context, PlayerPage(lib, episode, fromSite: result));
+  }
+}
+
 Future<void> resume(BuildContext context, Library lib, Watch watch) async {
   if (!watch.line.local &&
       !lib.active.any(
@@ -214,14 +231,34 @@ Future<void> importSource(BuildContext context, Library lib) async {
     if (await file.length() > 2 * 1024 * 1024) {
       throw const FormatException('规则文件不能超过 2 MB');
     }
-    final source = Source.parse(await file.readAsString());
+    final raw = await file.readAsString();
     if (!context.mounted) return;
-    await previewSource(context, lib, source);
+    await previewRuleFile(context, lib, raw);
   } on FormatException catch (e) {
     if (context.mounted) message(context, '导入失败 · ${e.message}');
   } catch (_) {
     if (context.mounted) message(context, '读取失败，请检查规则文件');
   }
+}
+
+Future<void> previewRuleFile(
+  BuildContext context,
+  Library lib,
+  String raw,
+) async {
+  final sources = readRuleText(raw);
+  if (sources.length == 1) {
+    await previewSource(context, lib, sources.single);
+    return;
+  }
+  await showPage(
+    context,
+    RuleEditor(
+      imported: sources,
+      library: lib,
+      preview: (c, s) => previewSource(c, lib, s),
+    ),
+  );
 }
 
 void discover(
@@ -304,7 +341,7 @@ class _HomeState extends State<Home> {
       final wide = MediaQuery.sizeOf(context).width >= 720;
       final follows = lib.followStatuses;
       final mine = tab == 3;
-      final bar = AppBar(
+      final bar = windowBar(
         primary: false,
         automaticallyImplyLeading: false,
         toolbarHeight: mine ? 72 : 64,
@@ -788,6 +825,7 @@ class _SearchPageState extends State<SearchPage> {
   bool local = false;
   int generation = 0;
   final waiting = <String>{}, failed = <String>{}, found = <String>{};
+  final access = <String, RuleAccessException>{};
   int count = 0;
   @override
   void dispose() {
@@ -801,6 +839,7 @@ class _SearchPageState extends State<SearchPage> {
     waiting.clear();
     count = 0;
     failed.clear();
+    access.clear();
     found.clear();
     if (!local && query.isNotEmpty) {
       for (final s in widget.lib.searchable) {
@@ -816,6 +855,7 @@ class _SearchPageState extends State<SearchPage> {
     setState(() {
       waiting.add(s.id);
       failed.remove(s.id);
+      access.remove(s.id);
     });
     try {
       final results = await lib.searchSource(s, query);
@@ -827,8 +867,11 @@ class _SearchPageState extends State<SearchPage> {
       }
       found.addAll(results.map((b) => b.work));
       lib.cacheResults(results);
-    } catch (_) {
-      if (mounted && generation == ticket) failed.add(s.id);
+    } catch (e) {
+      if (mounted && generation == ticket && lib.current(s)) {
+        failed.add(s.id);
+        if (e is RuleAccessException) access[s.id] = e;
+      }
     } finally {
       if (mounted && generation == ticket) setState(() => waiting.remove(s.id));
     }
@@ -894,10 +937,28 @@ class _SearchPageState extends State<SearchPage> {
           Text('正在搜索 ${waiting.length} 个来源'),
         ],
         for (final id in failed)
-          if (!lib.disabled.contains(id))
-            TextButton(
-              onPressed: () => fetch(lib.sources[id]!, generation),
-              child: Text('${lib.sources[id]!.name} 连接失败 · 重试'),
+          if (lib.sources[id] case final source? when lib.current(source))
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton(
+                  onPressed: () => fetch(source, generation),
+                  child: Text(
+                    '${source.name} ${access[id]?.message ?? '连接失败'} · 重试',
+                  ),
+                ),
+                if (access[id] != null && source.rule != null)
+                  TextButton.icon(
+                    onPressed: () => showSourceSite(
+                      context,
+                      lib,
+                      source,
+                      reason: access[id]?.message,
+                    ),
+                    icon: const Icon(Icons.open_in_browser),
+                    label: const Text('打开原站'),
+                  ),
+              ],
             ),
         if (hits.isEmpty && waiting.isEmpty)
           Section(query.isEmpty ? '输入片名或集号开始搜索' : '没有匹配的作品')
@@ -945,7 +1006,7 @@ class Details extends StatelessWidget {
       );
       final actions = FollowActions(lib, work, favorite: favorite);
       return Scaffold(
-        appBar: AppBar(title: const Text('作品详情')),
+        appBar: windowBar(title: const Text('作品详情')),
         body: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1100),
@@ -1031,37 +1092,69 @@ class Details extends StatelessWidget {
                         .replaceFirst(RegExp(r'特别篇 \d+'), '特别篇'),
                   ),
                   for (final e in episodes.where((e) => e.info.group == group))
-                    ListTile(
-                      title: Text(e.info.label),
-                      subtitle: Text(
-                        e.lines.isEmpty
-                            ? '暂无可用来源'
-                            : [
-                                if (follow?.unread.contains(e.id) == true &&
-                                    !lib.history.containsKey(e.id))
-                                  '新集',
-                                '${e.lines.length} 条线路',
-                                lib.history[e.id]?.done == true
-                                    ? '已看'
-                                    : clock(
-                                        lib.history[e.id]?.position ??
-                                            Duration.zero,
-                                      ),
-                              ].join(' · '),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (lib.downloads.available &&
-                              e.lines.any(
-                                (b) => !b.offline && !b.local && !b.pending,
+                    Builder(
+                      builder: (context) {
+                        final webFirst = preferSite(lib, e);
+                        return ListTile(
+                          title: Text(e.info.label),
+                          subtitle: Text(
+                            e.lines.isEmpty
+                                ? '暂无可用来源'
+                                : [
+                                    if (follow?.unread.contains(e.id) == true &&
+                                        !lib.history.containsKey(e.id))
+                                      '新集',
+                                    '${e.lines.length} 条线路',
+                                    if (webFirst) '网页优先',
+                                    lib.history[e.id]?.done == true
+                                        ? '已看'
+                                        : clock(
+                                            lib.history[e.id]?.position ??
+                                                Duration.zero,
+                                          ),
+                                  ].join(' · '),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (webFirst)
+                                IconButton(
+                                  tooltip: '原生播放',
+                                  icon: const Icon(
+                                    Icons.smart_display_outlined,
+                                  ),
+                                  onPressed: () => play(context, lib, e),
+                                )
+                              else if (e.lines.any(
+                                (b) =>
+                                    supportsSite(lib, b) &&
+                                    (lib.history[e.id] == null ||
+                                        b.sameCut(lib.history[e.id]!.line)),
                               ))
-                            DownloadButton(lib.downloads, e),
-                          const Icon(Icons.play_circle_outline),
-                        ],
-                      ),
-                      enabled: e.lines.isNotEmpty,
-                      onTap: () => play(context, lib, e),
+                                IconButton(
+                                  tooltip: '网页播放',
+                                  icon: const Icon(Icons.language),
+                                  onPressed: () =>
+                                      playEpisodePage(context, lib, e),
+                                ),
+                              if (lib.downloads.available &&
+                                  e.lines.any(
+                                    (b) => !b.offline && !b.local && !b.pending,
+                                  ))
+                                DownloadButton(lib.downloads, e),
+                              Icon(
+                                webFirst
+                                    ? Icons.language
+                                    : Icons.play_circle_outline,
+                              ),
+                            ],
+                          ),
+                          enabled: e.lines.isNotEmpty,
+                          onTap: () => webFirst
+                              ? playEpisodePage(context, lib, e)
+                              : play(context, lib, e),
+                        );
+                      },
                     ),
                 ],
                 if ((noLines || follow != null && subjectId == null) &&
@@ -1069,9 +1162,29 @@ class Details extends StatelessWidget {
                     !lib.disabled.contains(work.source))
                   TextButton(
                     onPressed: () async {
-                      final ok = await lib.refresh(work);
+                      final source = lib.sources[work.source];
+                      RuleAccessException? restriction;
+                      final ok = await lib.refresh(
+                        work,
+                        onAccess: (e) => restriction = e,
+                      );
                       if (!ok && context.mounted) {
-                        message(context, '无法加载分集，请检查网络和选集规则');
+                        if (restriction != null &&
+                            source != null &&
+                            source.rule != null &&
+                            lib.current(source)) {
+                          await showSourceSite(
+                            context,
+                            lib,
+                            source,
+                            reason: restriction!.message,
+                          );
+                        } else {
+                          message(
+                            context,
+                            restriction?.message ?? '无法加载分集，请检查网络和选集规则',
+                          );
+                        }
                       }
                     },
                     child: Text(

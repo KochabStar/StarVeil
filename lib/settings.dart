@@ -9,6 +9,7 @@ import 'library.dart';
 import 'playback_options.dart';
 import 'subscriptions.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 
 enum SettingsSection {
   player('播放设置', '解码、超分辨率与播放行为', Icons.display_settings_rounded),
@@ -79,7 +80,7 @@ class _SettingsPageState extends State<SettingsPage> {
           if (!popped) back();
         },
         child: Scaffold(
-          appBar: AppBar(
+          appBar: windowBar(
             title: Text(wide ? '设置' : title),
             leading: wide
                 ? BackButton(onPressed: () => Navigator.pop(context))

@@ -1,0 +1,450 @@
+#include "site_player.h"
+
+#include <WebView2.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <shlobj.h>
+#include <wrl.h>
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+using flutter::EncodableMap;
+using flutter::EncodableValue;
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+using Reply = std::unique_ptr<flutter::MethodResult<EncodableValue>>;
+
+template <class T>
+const T* Arg(const EncodableMap& args, const char* key) {
+  auto it = args.find(EncodableValue(key));
+  return it == args.end() ? nullptr : std::get_if<T>(&it->second);
+}
+
+bool Bounds(const EncodableMap& args, RECT* rect) {
+  auto x = Arg<int32_t>(args, "x"), y = Arg<int32_t>(args, "y");
+  auto w = Arg<int32_t>(args, "width"), h = Arg<int32_t>(args, "height");
+  if (!x || !y || !w || !h || *x < 0 || *y < 0 || *w < 1 || *h < 1 ||
+      *x > 65535 || *y > 65535 || *w > 65535 || *h > 65535)
+    return false;
+  *rect = {*x, *y, *x + *w, *y + *h};
+  return true;
+}
+
+std::wstring Origin(const std::wstring& url) {
+  size_t end = url.find_first_of(L"/?#", 8);
+#ifdef _DEBUG
+  // Only the integration test server can use a plain loopback origin.
+  if (url.rfind(L"http://127.0.0.1:", 0) == 0) {
+    const auto port = url.substr(17, end - 17);
+    if (!port.empty() &&
+        port.find_first_not_of(L"0123456789") == std::wstring::npos)
+      return url.substr(0, end);
+  }
+#endif
+  if (url.rfind(L"https://", 0) != 0 ||
+      url.find_first_of(L" \r\n\t\\\"") != std::wstring::npos)
+    return {};
+  auto authority = url.substr(8, end - 8);
+  if (authority.empty() || authority.find(L'@') != std::wstring::npos)
+    return {};
+  return url.substr(0, end);
+}
+
+// The site owns its player and cookies. No page-to-host bridge, credential
+// export, download, permission prompts or external protocol activation.
+bool Configure(ICoreWebView2* site, const std::wstring& origin) {
+  ComPtr<ICoreWebView2_18> browser;
+  ComPtr<ICoreWebView2Settings> settings;
+  ComPtr<ICoreWebView2Settings4> modern;
+  if (FAILED(site->QueryInterface(IID_PPV_ARGS(&browser))) ||
+      FAILED(site->get_Settings(&settings)) || FAILED(settings.As(&modern)) ||
+      FAILED(modern->put_IsPasswordAutosaveEnabled(FALSE)) ||
+      FAILED(modern->put_IsGeneralAutofillEnabled(FALSE)) ||
+      FAILED(modern->put_AreBrowserAcceleratorKeysEnabled(FALSE)) ||
+      FAILED(modern->put_AreDefaultScriptDialogsEnabled(FALSE)) ||
+      FAILED(modern->put_AreDevToolsEnabled(FALSE)) ||
+      FAILED(modern->put_AreDefaultContextMenusEnabled(FALSE)) ||
+      FAILED(modern->put_AreHostObjectsAllowed(FALSE)) ||
+      FAILED(modern->put_IsWebMessageEnabled(FALSE)) ||
+      FAILED(modern->put_IsStatusBarEnabled(FALSE)))
+    return false;
+
+  EventRegistrationToken token{};
+  return SUCCEEDED(browser->add_NavigationStarting(
+             Callback<ICoreWebView2NavigationStartingEventHandler>(
+                 [origin](ICoreWebView2*,
+                          ICoreWebView2NavigationStartingEventArgs* args) {
+                   LPWSTR uri = nullptr;
+                   bool allowed = SUCCEEDED(args->get_Uri(&uri)) && uri &&
+                                  Origin(uri) == origin;
+                   CoTaskMemFree(uri);
+                   return args->put_Cancel(!allowed);
+                 })
+                 .Get(),
+             &token)) &&
+         SUCCEEDED(browser->add_NewWindowRequested(
+             Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                 [](ICoreWebView2*,
+                    ICoreWebView2NewWindowRequestedEventArgs* args) {
+                   return args->put_Handled(TRUE);
+                 })
+                 .Get(),
+             &token)) &&
+         SUCCEEDED(browser->add_LaunchingExternalUriScheme(
+             Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+                 [](ICoreWebView2*,
+                    ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) {
+                   return args->put_Cancel(TRUE);
+                 })
+                 .Get(),
+             &token)) &&
+         SUCCEEDED(browser->add_PermissionRequested(
+             Callback<ICoreWebView2PermissionRequestedEventHandler>(
+                 [](ICoreWebView2*,
+                    ICoreWebView2PermissionRequestedEventArgs* args) {
+                   return args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                 })
+                 .Get(),
+             &token)) &&
+         SUCCEEDED(browser->add_BasicAuthenticationRequested(
+             Callback<ICoreWebView2BasicAuthenticationRequestedEventHandler>(
+                 [](ICoreWebView2*,
+                    ICoreWebView2BasicAuthenticationRequestedEventArgs* args) {
+                   return args->put_Cancel(TRUE);
+                 })
+                 .Get(),
+             &token)) &&
+         SUCCEEDED(browser->add_DownloadStarting(
+             Callback<ICoreWebView2DownloadStartingEventHandler>(
+                 [](ICoreWebView2*,
+                    ICoreWebView2DownloadStartingEventArgs* args) {
+                   return args->put_Cancel(TRUE);
+                 })
+                 .Get(),
+             &token));
+}
+
+struct Site : std::enable_shared_from_this<Site> {
+  int32_t id = 0;
+  RECT bounds{};
+  HWND parent = nullptr;
+  std::wstring profile;
+  std::wstring url;
+  bool playback = false;
+#ifdef _DEBUG
+  bool test_private = false;
+  // The opt-in live test only observes playback state, never frame URLs or
+  // data.
+  std::vector<ComPtr<ICoreWebView2Frame2>> frames;
+  int frame_status = 0;
+
+  void SampleFrames() {
+    constexpr auto probe =
+        LR"JS((()=>{
+      const videos=[...document.querySelectorAll('video')].filter(
+        v=>v.getBoundingClientRect().width>=240 && v.getBoundingClientRect().height>=120);
+      for (const v of videos) {
+        if(v.paused && (v.currentSrc||v.src||v.querySelector('source')) && !v.ended && !v._svTried) {
+          v._svTried=true; v.muted=true; v.play().catch(()=>{});
+        }
+        if(!v.paused && v.videoWidth && v.currentTime>0 && v.readyState>=2) {
+          const q=v.getVideoPlaybackQuality();
+          const n=q.totalVideoFrames-q.droppedVideoFrames;
+          if(n<=1) continue;
+          if(!v._svFirst) v._svFirst=[performance.now(),v.currentTime,n];
+          const [start,time,frames]=v._svFirst;
+          if(Number.isFinite(v.duration) && v.duration>=600 &&
+             performance.now()-start>=5000 && v.currentTime-time>=5 && n-frames>=50) return 4;
+          return 3;
+        }
+      }
+      return videos.some(v=>v.videoWidth && v.readyState>=2)?2:videos.length?1:0;
+    })())JS";
+    for (const auto& frame : frames) {
+      BOOL gone = TRUE;
+      if (FAILED(frame->IsDestroyed(&gone)) || gone) continue;
+      frame->ExecuteScript(
+          probe,
+          Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+              [weak = weak_from_this()](HRESULT hr, PCWSTR json) -> HRESULT {
+                if (auto site = weak.lock();
+                    site && SUCCEEDED(hr) && json && wcslen(json) == 1 &&
+                    json[0] >= L'1' && json[0] <= L'4') {
+                  const int state = json[0] - L'0';
+                  if (state > site->frame_status) site->frame_status = state;
+                }
+                return S_OK;
+              })
+              .Get());
+    }
+  }
+#endif
+  Reply pending;
+  Reply reading;
+  ComPtr<ICoreWebView2Controller> controller;
+  ComPtr<ICoreWebView2> view;
+
+  ~Site() {
+    if (controller) controller->Close();
+    if (pending) pending->Error("cancelled");
+    if (reading) reading->Success();
+  }
+
+  bool OnEpisode() const {
+    LPWSTR current = nullptr;
+    bool match = playback && view && SUCCEEDED(view->get_Source(&current)) &&
+                 current && url == current;
+    CoTaskMemFree(current);
+    return match;
+  }
+
+  void Video(const std::string& script, Reply result) {
+    if (reading || !OnEpisode()) return result->Success();
+    reading = std::move(result);
+    const std::wstring code(script.begin(), script.end());
+    auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+        [weak = weak_from_this()](HRESULT hr, PCWSTR json) -> HRESULT {
+          if (auto site = weak.lock()) {
+            auto reply = std::move(site->reading);
+            if (!reply) return S_OK;
+            if (SUCCEEDED(hr) && site->OnEpisode() && json &&
+                wcslen(json) < 8192) {
+              const int length = static_cast<int>(wcslen(json));
+              const int size =
+                  WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, json,
+                                      length, nullptr, 0, nullptr, nullptr);
+              std::string text(size, '\0');
+              if (size > 0)
+                WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, json, length,
+                                    text.data(), size, nullptr, nullptr);
+              reply->Success(EncodableValue(text));
+            } else {
+              reply->Success();
+            }
+          }
+          return S_OK;
+        });
+    if (FAILED(view->ExecuteScript(code.c_str(), done.Get()))) {
+      auto reply = std::move(reading);
+      if (reply) reply->Success();
+    }
+  }
+
+  void Finish(bool success) {
+    auto result = std::move(pending);
+    if (!result) return;
+    if (success)
+      result->Success();
+    else
+      result->Error("unavailable");
+  }
+
+  void Clear() {
+    ComPtr<ICoreWebView2_13> browser;
+    ComPtr<ICoreWebView2Profile> storage;
+    ComPtr<ICoreWebView2Profile2> data;
+    auto done = Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+        [weak = weak_from_this()](HRESULT hr) -> HRESULT {
+          if (auto page = weak.lock()) {
+            page->controller->Close();
+            page->controller.Reset();
+            page->view.Reset();
+            page->Finish(SUCCEEDED(hr));
+          }
+          return S_OK;
+        });
+    if (FAILED(view.As(&browser)) || FAILED(browser->get_Profile(&storage)) ||
+        FAILED(storage.As(&data)) ||
+        FAILED(data->ClearBrowsingDataAll(done.Get())))
+      Finish(false);
+  }
+
+  void Ready(ICoreWebView2Controller* control) {
+    controller = control;
+    if (FAILED(control->put_IsVisible(FALSE)) ||
+        FAILED(control->get_CoreWebView2(&view)) || !view)
+      return Finish(false);
+    if (url.empty()) return Clear();
+#ifdef _DEBUG
+    if (test_private) {
+      ComPtr<ICoreWebView2_8> media;
+      if (FAILED(view.As(&media)) || FAILED(media->put_IsMuted(TRUE)))
+        return Finish(false);
+      EventRegistrationToken token{};
+      media->add_FrameCreated(
+          Callback<ICoreWebView2FrameCreatedEventHandler>(
+              [weak = weak_from_this()](
+                  ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args) {
+                auto site = weak.lock();
+                ComPtr<ICoreWebView2Frame> frame;
+                ComPtr<ICoreWebView2Frame2> probe;
+                if (site && site->frames.size() < 12 &&
+                    SUCCEEDED(args->get_Frame(&frame)) && frame &&
+                    SUCCEEDED(frame.As(&probe)))
+                  site->frames.push_back(probe);
+                return S_OK;
+              })
+              .Get(),
+          &token);
+    }
+#endif
+    if (!Configure(view.Get(), Origin(url)) ||
+        FAILED(controller->put_Bounds(bounds)) ||
+        FAILED(view->Navigate(url.c_str())) ||
+        FAILED(controller->put_IsVisible(TRUE)))
+      return Finish(false);
+    Finish(true);
+  }
+
+  void Start() {
+    PWSTR folder = nullptr;
+    if (FAILED(
+            SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder)))
+      return Finish(false);
+    std::wstring path = std::wstring(folder) + L"\\StarVeil\\SitePlayer";
+    CoTaskMemFree(folder);
+    auto created =
+        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            [weak = weak_from_this()](
+                HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+              auto page = weak.lock();
+              if (!page) return S_OK;
+              ComPtr<ICoreWebView2Environment10> modern;
+              ComPtr<ICoreWebView2ControllerOptions> options;
+              auto ready = Callback<
+                  ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                  [weak, keep = ComPtr<ICoreWebView2Environment>(env)](
+                      HRESULT status,
+                      ICoreWebView2Controller* control) -> HRESULT {
+                    auto active = weak.lock();
+                    if (!active) {
+                      if (control) control->Close();
+                    } else if (FAILED(status) || !control) {
+                      active->Finish(false);
+                    } else {
+                      active->Ready(control);
+                    }
+                    return S_OK;
+                  });
+              if (FAILED(hr) || !env ||
+                  FAILED(env->QueryInterface(IID_PPV_ARGS(&modern))) ||
+                  FAILED(
+                      modern->CreateCoreWebView2ControllerOptions(&options)) ||
+                  FAILED(options->put_ProfileName(page->profile.c_str())) ||
+#ifdef _DEBUG
+                  (page->test_private &&
+                   FAILED(options->put_IsInPrivateModeEnabled(TRUE))) ||
+#endif
+                  FAILED(modern->CreateCoreWebView2ControllerWithOptions(
+                      page->parent, options.Get(), ready.Get())))
+                page->Finish(false);
+              return S_OK;
+            });
+    if (FAILED(CreateCoreWebView2EnvironmentWithOptions(
+            nullptr, path.c_str(), nullptr, created.Get())))
+      Finish(false);
+  }
+};
+}  // namespace
+
+class SitePlayerHost {
+ public:
+  SitePlayerHost(HWND parent, flutter::BinaryMessenger* messenger)
+      : parent_(parent),
+        channel_(messenger, "app.starveil/site_player",
+                 &flutter::StandardMethodCodec::GetInstance()) {
+    channel_.SetMethodCallHandler([this](const auto& call, Reply reply) {
+      auto args = call.arguments() ? std::get_if<EncodableMap>(call.arguments())
+                                   : nullptr;
+      if (!args) return reply->Error("invalid");
+      const auto& method = call.method_name();
+      const auto id = Arg<int32_t>(*args, "id");
+      bool clear = method == "clear";
+      if (!clear && (!id || *id <= 0)) return reply->Error("invalid");
+      if (method == "close") {
+        if (page_ && page_->id == *id) page_.reset();
+        return reply->Success();
+      }
+      if (clear || method == "open") {
+        if (page_ && (clear || page_->id == 0) && (page_->id || page_->pending))
+          return reply->Error("busy");
+        auto profile = Arg<std::string>(*args, "profile");
+        if (!profile || profile->size() != 66 || profile->rfind("sv", 0) != 0 ||
+            profile->find_first_not_of("0123456789abcdef", 2) !=
+                std::string::npos)
+          return reply->Error("invalid");
+        auto site = std::make_shared<Site>();
+        site->parent = parent_;
+        // The channel prefix is not part of WebView2's 64-character profile
+        // name.
+        site->profile.assign(profile->begin() + 2, profile->end());
+        if (!clear) {
+          const auto url = Arg<std::string>(*args, "url");
+          if (!url || url->size() > 8192 ||
+              url->find('\0') != std::string::npos ||
+              !Bounds(*args, &site->bounds))
+            return reply->Error("invalid");
+          site->url.assign(url->begin(), url->end());
+          if (Origin(site->url).empty()) return reply->Error("invalid");
+          site->id = *id;
+          const bool* playback = Arg<bool>(*args, "playback");
+          site->playback = playback && *playback;
+#ifdef _DEBUG
+          const bool* test_private = Arg<bool>(*args, "testPrivate");
+          site->test_private = test_private && *test_private;
+#endif
+        }
+        site->pending = std::move(reply);
+        page_ = site;
+        site->Start();
+        return;
+      }
+      if (!page_ || page_->id != *id) return reply->Error("cancelled");
+      if (method == "bounds") {
+        if (!Bounds(*args, &page_->bounds)) return reply->Error("invalid");
+        if (page_->controller &&
+            FAILED(page_->controller->put_Bounds(page_->bounds)))
+          return reply->Error("unavailable");
+        return reply->Success();
+      }
+      auto view = page_->view;
+      if (!view) return reply->Error("unavailable");
+#ifdef _DEBUG
+      if (method == "frameStatus" && page_->test_private &&
+          page_->OnEpisode()) {
+        page_->SampleFrames();
+        return reply->Success(EncodableValue(page_->frame_status));
+      }
+#endif
+      if (method == "video") {
+        const auto script = Arg<std::string>(*args, "script");
+        if (!script || script->size() > 8192) return reply->Error("invalid");
+        return page_->Video(*script, std::move(reply));
+      }
+      if (method == "reload")
+        return reply->Success(EncodableValue(SUCCEEDED(view->Reload())));
+      if (method == "back") {
+        BOOL can = FALSE;
+        return reply->Success(
+            EncodableValue(SUCCEEDED(view->get_CanGoBack(&can)) && can &&
+                           SUCCEEDED(view->GoBack())));
+      }
+      reply->NotImplemented();
+    });
+  }
+
+  ~SitePlayerHost() { channel_.SetMethodCallHandler(nullptr); }
+
+ private:
+  HWND parent_;
+  flutter::MethodChannel<EncodableValue> channel_;
+  std::shared_ptr<Site> page_;
+};
+
+std::shared_ptr<SitePlayerHost> RegisterSitePlayer(
+    HWND window, flutter::BinaryMessenger* messenger) {
+  return std::make_shared<SitePlayerHost>(window, messenger);
+}

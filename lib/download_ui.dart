@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'catalog.dart';
 import 'downloads.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 
 class DownloadButton extends StatelessWidget {
   const DownloadButton(this.queue, this.episode, {super.key});
@@ -63,7 +64,7 @@ class DownloadPage extends StatelessWidget {
   final ValueChanged<Binding> onPlay;
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('离线下载')),
+    appBar: windowBar(title: const Text('离线下载')),
     body: ListenableBuilder(
       listenable: queue,
       builder: (context, _) {

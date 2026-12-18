@@ -4,6 +4,7 @@ import 'backup.dart';
 import 'backup_store.dart';
 import 'library.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 import 'webdav.dart';
 
 class BackupPage extends StatefulWidget {
@@ -163,7 +164,7 @@ class _BackupPageState extends State<BackupPage> {
       ...widget.lib.repositories,
     }.where(publicLink).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('WebDAV 备份与恢复')),
+      appBar: windowBar(title: const Text('WebDAV 备份与恢复')),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),

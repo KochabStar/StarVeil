@@ -5,6 +5,7 @@ import 'bangumi_sync.dart';
 import 'catalog.dart';
 import 'library.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 
 class BangumiSyncPage extends StatefulWidget {
   const BangumiSyncPage(this.lib, {super.key, this.work});
@@ -192,7 +193,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Bangumi 账号与同步')),
+    appBar: windowBar(title: const Text('Bangumi 账号与同步')),
     body: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 680),

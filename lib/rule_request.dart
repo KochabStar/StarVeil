@@ -94,6 +94,74 @@ class RuleRequest {
   }
 }
 
+/// 只带回固定提示，不传递网页正文、跳转位置或身份信息。
+class RuleAccessException extends FormatException {
+  const RuleAccessException(super.message);
+
+  static void check(
+    int status, {
+    String? mitigation,
+    String? location,
+    String body = '',
+  }) {
+    if (mitigation?.toLowerCase() == 'challenge' ||
+        body.contains('_cf_chl_opt') &&
+            body.contains('/cdn-cgi/challenge-platform/')) {
+      throw const RuleAccessException('站点要求 Cloudflare 验证');
+    }
+    if (status == 401 ||
+        status >= 300 &&
+            status < 400 &&
+            location != null &&
+            RegExp(
+              r'/(login|sign[-_]?in)(/|\.|$)',
+              caseSensitive: false,
+            ).hasMatch(Uri.tryParse(location)?.path ?? '')) {
+      throw const RuleAccessException('站点要求登录或身份认证');
+    }
+    if (body.isEmpty) return;
+    final head = body.substring(0, body.length.clamp(0, 65536)).trimLeft();
+    if (head.startsWith('<')) {
+      if (RegExp(
+            r'<title[^>]*>\s*(登录|登入|请先登录|用户登录|Sign in|Login)(?:\s|<|[-|_])',
+            caseSensitive: false,
+          ).hasMatch(head) &&
+          RegExp(
+            r'''type\s*=\s*["']?password''',
+            caseSensitive: false,
+          ).hasMatch(head)) {
+        throw const RuleAccessException('站点要求登录或身份认证');
+      }
+      if (RegExp(
+        r'<title[^>]*>\s*(安全验证|人机验证|访问验证|验证码|请完成验证)',
+        caseSensitive: false,
+      ).hasMatch(head)) {
+        throw const RuleAccessException('站点要求手动验证');
+      }
+    } else if (head.startsWith('{') && body.length <= 65536) {
+      final value = _jsonResponse(body);
+      if (value is Json &&
+          const {
+            '请先登录',
+            '请登录',
+            '未登录',
+            '登录已过期',
+            '请重新登录',
+          }.contains(value['message'] ?? value['msg'])) {
+        throw const RuleAccessException('站点要求登录或身份认证');
+      }
+    }
+  }
+
+  static Object? _jsonResponse(String body) {
+    try {
+      return jsonDecode(body);
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
 Future<String> readRule(RuleRequest request) async {
   final uri = https(request.uri.toString());
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
@@ -107,15 +175,31 @@ Future<String> readRule(RuleRequest request) async {
       req.add(bytes);
     }
     final res = await req.close();
-    if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
+    RuleAccessException.check(
+      res.statusCode,
+      mitigation: res.headers['cf-mitigated']?.firstOrNull,
+      location: res.headers[HttpHeaders.locationHeader]?.firstOrNull,
+    );
+    final denied = res.statusCode == 403;
+    if (res.statusCode != 200 && !denied) {
+      throw HttpException('HTTP ${res.statusCode}');
+    }
     final bytes = <int>[];
     await for (final chunk in res) {
+      if (denied) {
+        bytes.addAll(chunk.take(65536 - bytes.length));
+        if (bytes.length >= 65536) break;
+        continue;
+      }
       if (bytes.length + chunk.length > ruleResponseLimit) {
         throw const FormatException('响应超过 2 MB');
       }
       bytes.addAll(chunk);
     }
-    return utf8.decode(bytes);
+    final body = utf8.decode(bytes, allowMalformed: denied);
+    RuleAccessException.check(res.statusCode, body: body);
+    if (denied) throw const RuleAccessException('站点拒绝访问（HTTP 403）');
+    return body;
   }
 
   try {

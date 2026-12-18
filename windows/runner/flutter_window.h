@@ -29,6 +29,8 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::shared_ptr<class VideoPageHost> video_page_;
+  std::shared_ptr<class SitePlayerHost> site_player_;
+  std::shared_ptr<class WindowChrome> chrome_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

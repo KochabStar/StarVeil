@@ -488,8 +488,10 @@ class Library extends ChangeNotifier {
         }
         return hit;
       }).toList();
-    } catch (_) {
-      if (current(s)) checks[s.id] = '上次搜索失败';
+    } catch (e) {
+      if (current(s)) {
+        checks[s.id] = e is RuleAccessException ? e.message : '上次搜索失败';
+      }
       rethrow;
     }
   }
@@ -823,7 +825,11 @@ class Library extends ChangeNotifier {
   }
 
   // 搜索所得的目录条目只在选中后请求分集，不能直接交给播放器。
-  Future<bool> refresh(Binding ref, {ReadRule read = readRule}) async {
+  Future<bool> refresh(
+    Binding ref, {
+    ReadRule read = readRule,
+    void Function(RuleAccessException)? onAccess,
+  }) async {
     final source = sources[ref.source];
     if (source == null || source.search == null || !current(source)) {
       return false;
@@ -847,6 +853,9 @@ class Library extends ChangeNotifier {
       if (matches.isEmpty || !current(source)) return false;
       _replaceEpisodes(source, ref, matches);
       return true;
+    } on RuleAccessException catch (e) {
+      if (current(source)) onAccess?.call(e);
+      return false;
     } on Exception {
       return false;
     } on TypeError {

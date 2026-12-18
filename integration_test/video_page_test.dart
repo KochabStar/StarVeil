@@ -65,6 +65,34 @@ void main() {
     fail('应当返回需要确认的播放页');
   }
 
+  testWidgets('内联脚本生成同源 iframe，内层脚本继续解析且不访问外部资源', (tester) async {
+    source = Source.parse(
+      jsonEncode({
+        ...source.data,
+        'playFrameSelector': '#container iframe[data-player="main"]',
+      }),
+    );
+    final page = await sample('''
+      <div id="container"></div><script>
+        const frame = document.createElement('iframe');
+        frame.dataset.player='main';
+        frame.src='/embed/1';
+        document.getElementById('container').appendChild(frame);
+      </script>''');
+    final requests = <Uri>[];
+    final media = await VideoPageResolver().resolve(
+      page,
+      read: (request) async {
+        requests.add(request.uri);
+        return '''<video></video><script>
+        document.querySelector('video').src='episode.mp4';
+      </script>''';
+      },
+    );
+    expect(requests, [Uri.parse('https://media.example.org/embed/1')]);
+    expect(media, 'https://media.example.org/embed/episode.mp4');
+  }, skip: !supported);
+
   testWidgets('系统 WebView 运行延迟创建视频元素的页面，关闭后不复用上一页地址', (tester) async {
     for (final number in [1, 2]) {
       final page = await sample('''

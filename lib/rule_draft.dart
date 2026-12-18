@@ -106,6 +106,13 @@ class RuleDraft {
       }
     }
     if (_changes.containsKey('@playback')) {
+      if (playback != 'page') {
+        skip.addAll([
+          'playFrameSelector',
+          'playFrameOrigin',
+          'preferSitePlayer',
+        ]);
+      }
       if (playback == 'page' || playback == 'direct') skip.add('playApiConfig');
       if (playback == 'pageApi') skip.add('playApiConfig.request');
       if (playback == 'api' || playback == 'direct') {

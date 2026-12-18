@@ -5,6 +5,7 @@ import 'catalog.dart';
 import 'library.dart';
 import 'posters.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 
 enum BrowseTab { calendar, ranking, search }
 
@@ -102,7 +103,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
         .map((b) => b.work)
         .toSet();
     return Scaffold(
-      appBar: AppBar(
+      appBar: windowBar(
         title: const Text('发现番剧'),
         actions: [
           IconButton(

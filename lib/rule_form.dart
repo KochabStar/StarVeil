@@ -192,6 +192,19 @@ class _RuleFormState extends State<RuleForm> {
         'pageApi': '页面提取接口',
       }),
       if (['page', 'pageApi'].contains(draft.playback)) ...[
+        if (draft.playback == 'page') ...[
+          toggle('preferSitePlayer', '点选分集时优先提供网页播放'),
+          field(
+            'playFrameSelector',
+            'iframe · CSS 选择器（可选）',
+            hint: '#player iframe',
+          ),
+          field(
+            'playFrameOrigin',
+            'iframe 固定来源（可选）',
+            hint: '留空仅同源，或 https://player.example.org',
+          ),
+        ],
         field(
           'playSelector',
           '播放元素 · CSS 选择器',

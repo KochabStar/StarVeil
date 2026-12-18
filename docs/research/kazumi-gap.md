@@ -2,14 +2,22 @@
 
 2026-12-16 核对。[Kazumi 2.5.0](https://github.com/Predidit/Kazumi/releases/tag/2.5.0) 发布于 2026-12-13。下文按该标签的官方说明、界面截图和源码，对照 StarVeil 0.1.0+1 当前 Flutter 工程。没有安装 Kazumi 实测，也没有用真实账号或第三方站点衡量成功率。优先级是产品建议。
 
-**最值得先补的是从找到番剧到成功播放的流程。** 目前已支持 GET、JSON 或表单 POST，以及页面数据和播放接口提供的动态地址。播放器支持单次授权运行内联脚本，仍无法处理依赖外部脚本或交互的播放页。其次是换设备后能否自动接着看，以及追番时能否少做几次重复操作。
+**2026-12-17 播放流程补充。** StarVeil 已增加联网的[站内播放器](../rules.md#site-player)，由原站页面处理外部脚本、iframe 和手动登录。内存页面继续使用断网解析。站内网页和原生播放器分开记录测试结果。
+
+**本轮收尾。** Windows 已移除系统标题栏，窗口控制并入原有工具栏，原生测试覆盖最大化、还原、缩放边缘和设置页控件。九个站点的指定样本线路已确认网页视频持续推进，真实站点的原生播放仍待扩展和验证。具体样本、未通过站点和后续优先级见[交接文档](../handoff-2026-12-17.md)。
+
+### 参考实现
+
+- [Kazumi 的视频源服务](https://github.com/Predidit/Kazumi/blob/ac7ccfc8e99090777558fad909fd1528da692893/lib/services/video_source/webview_video_source_service.dart)串行处理同一 WebView 上的加载任务，等待视频源事件，支持取消和超时，完成后卸载页面。[Windows 实现](https://github.com/Predidit/Kazumi/blob/ac7ccfc8e99090777558fad909fd1528da692893/lib/webview/video/impl/video_webview_windows_impl.dart)区分 HLS 和其他视频源。
+- [Animeko 的网页提取接口](https://github.com/open-ani/animeko/blob/240f7aeb38bfa08f9169212837f10fe464dc1149/app/shared/app-data/src/commonMain/kotlin/domain/media/resolver/WebViewVideoExtractor.kt)将网页加载和资源匹配分离。桌面版使用 CEF，Android 使用系统 WebView。其[数据源代码地图](https://github.com/open-ani/animeko/blob/main/docs/contributing/code/media/media-code-map.md)解释了搜索、选集和视频解析之间的数据流。
+- StarVeil 采用可见网页、按来源分区、关闭后释放视图的方式。用户可手动切回原生播放器。只接受当前分集页上唯一、不含账号信息、查询参数和片段的同源 HTTPS 媒体候选。需原站会话或跨域播放器的内容在站内网页观看。原站播放不会更新原生播放进度。
 
 ## 按使用场景对照
 
 | 场景 | StarVeil 已能做什么 | 对照 Kazumi 还差什么 | 建议 |
 |---|---|---|---|
 | 接入规则 | [表单与 JSON 编辑器](../../lib/rule_editor.dart)、六种模板、文件与批量粘贴、手动分享 `kazumi://`、HTTPS 订阅和仓库、预览、回退、调试与健康检测 | StarVeil 尚未注册系统深链。复杂请求体和原生分集数组仍需填写 JSON | P1 |
-| 搜到后能播放 | XPath、CSS、嵌套与分隔字符串 JSON、[GET 与 POST](../../lib/rule_request.dart)、HTTPS 直链、延迟加载标签、内嵌 JSON、固定或页面指定的同源播放接口、[单次授权网页解析](../rules.md#webview) | Kazumi 的 [WebView 播放页](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/services/video_source/webview_video_source_service.dart)覆盖更多动态页面。StarVeil 限于内联脚本生成的同源视频地址，仅支持部分[请求配置](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/plugins/api_rule_config.dart)，详见[规则指南](../rules.md) | P0 |
+| 搜到后能播放 | XPath、CSS、嵌套与分隔字符串 JSON、[GET 与 POST](../../lib/rule_request.dart)、HTTPS 直链、内嵌 JSON、播放接口、[单次授权网页解析](../rules.md#webview)和[站内播放](../rules.md#site-player) | 站内播放兼容性取决于网站和系统浏览器。原生播放器接收的动态媒体范围较小。详见[规则指南](../rules.md) | P0 |
 | 发现新番 | 按周放送、动画排名、关键词搜索。榜单与搜索各取首批 20 条 | [热门番组和标签浏览](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/popular/popular_page.dart)、翻页、[题材、放送时间、评分与排名筛选](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/search/search_filter_sheet.dart)、[截图识番](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/search/image_search_page.dart) | P1，识图可后置 |
 | 了解一部番、管理追番 | 封面、别名、简介、评分、排名、首播和集数。可收藏、追更、看正片进度 | [角色、制作人员、关联作品、评论和个人评价](https://github.com/Predidit/Kazumi/tree/2.5.0/lib/pages/info)，以及[追番分类和排序](https://github.com/Predidit/Kazumi/tree/2.5.0/lib/pages/collect)。本机尚无完整的想看、在看、看过、搁置、抛弃状态管理 | P1 |
 | 换设备续看 | [WebDAV](../../lib/backup_ui.dart) 手动备份、预览合并、撤销。[Bangumi](../../lib/bangumi_sync_ui.dart) 按作品确认导入或写入收藏和已看集 | [WebDAV 自动同步进度、历史和弹幕屏蔽词](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/settings/sync/webdav_sync_page.dart)，以及[追番状态变化时同步 Bangumi](https://github.com/Predidit/Kazumi/blob/2.5.0/lib/pages/settings/sync/bangumi_sync_page.dart)。本机退出后需要重新连接账号 | P1 |

@@ -18,13 +18,16 @@ import 'download_ui.dart';
 import 'enhancement.dart';
 import 'playback_options.dart';
 import 'library.dart';
+import 'site_browser.dart';
 import 'theme.dart';
 import 'video_page.dart';
+import 'window_frame.dart';
 
 class PlayerPage extends StatefulWidget {
-  const PlayerPage(this.lib, this.episode, {super.key});
+  const PlayerPage(this.lib, this.episode, {super.key, this.fromSite});
   final Library lib;
   final Episode episode;
+  final ({Binding line, Uri media})? fromSite;
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
@@ -43,6 +46,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Duration? dragging;
   bool ready = false, done = false, failed = false, manual = false;
   String? ruleFailure;
+  Source? site;
   ({UnresolvedVideoPage page, Binding line})? webPage;
   int session = 0;
   final attempted = <String>{};
@@ -228,10 +232,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     episodes = lib.episodes(episode.info);
     timer = Timer.periodic(const Duration(seconds: 10), (_) => save());
-    start(episode);
+    start(episode, fromSite: widget.fromSite);
   }
 
-  void start(Episode ep) {
+  void start(Episode ep, {({Binding line, Uri media})? fromSite}) {
     episode = ep;
     options = lib.optionsFor(ep.info.group);
     triedPreload = false;
@@ -249,6 +253,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     total = previous?.duration ?? Duration.zero;
     line = previous?.line;
     done = false;
+    if (fromSite != null &&
+        ep.lines.contains(fromSite.line) &&
+        (line == null || fromSite.line.sameCut(line!))) {
+      load(fromSite.line, position, webAddress: fromSite.media.toString());
+      return;
+    }
     tryNext();
   }
 
@@ -262,7 +272,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (option == null) {
       if (webPage case final fallback?) {
         line = fallback.line;
-        ruleFailure = '播放页可能需要运行脚本';
+        ruleFailure = fallback.page.needsFrame ? '播放页包含内嵌播放器' : '播放页可能需要运行脚本';
+        final current = lib.sources[fallback.line.source];
+        site = current?.rule == fallback.page.rule ? current : null;
       }
       failed = true;
       ready = false;
@@ -327,6 +339,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     await load(selected, position, webAddress: address);
   }
 
+  Future<void> openSitePlayer() async {
+    final selected = line, source = site, token = session;
+    if (selected == null || source == null || !lib.current(source)) return;
+    final address = await showSourceSite(context, lib, source, line: selected);
+    if (!mounted ||
+        token != session ||
+        address == null ||
+        lib.private ||
+        !foreground ||
+        !lib.current(source)) {
+      return;
+    }
+    await load(selected, position, webAddress: address.toString());
+  }
+
   Future<void> load(Binding b, Duration from, {String? webAddress}) async {
     release();
     final token = session;
@@ -334,6 +361,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (attempted.isEmpty || webAddress != null) webPage = null;
     attempted.add(b.key);
     line = b;
+    site = lib.sources[b.source];
     embedded = b.comments
         .map(TimedComment.parse)
         .whereType<TimedComment>()
@@ -1021,6 +1049,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 icon: const Icon(Icons.web_rounded),
                 label: const Text('网页解析'),
               ),
+            if (failed &&
+                site != null &&
+                line != null &&
+                lib.current(site!) &&
+                siteDestination(site!, line: line) != null)
+              OutlinedButton.icon(
+                onPressed: openSitePlayer,
+                icon: const Icon(Icons.open_in_browser),
+                label: const Text('原站播放'),
+              ),
             if (failed && episode.info.local)
               OutlinedButton(
                 onPressed: reselectFile,
@@ -1154,7 +1192,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             backgroundColor: full ? Colors.black : context.paper,
             appBar: full
                 ? null
-                : AppBar(
+                : windowBar(
                     title: Text(title, style: const TextStyle(fontSize: 17)),
                     actions: [
                       if (lib.private)

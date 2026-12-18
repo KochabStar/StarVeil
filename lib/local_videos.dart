@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'catalog.dart';
 import 'library.dart';
+import 'window_frame.dart';
 
 const videoType = XTypeGroup(
   label: '视频',
@@ -131,7 +132,7 @@ class _LocalVideosState extends State<LocalVideos> {
         widget.lib.videos.values.where((b) => b.matches(query)).toList()
           ..sort((a, b) => a.title.compareTo(b.title));
     return Scaffold(
-      appBar: AppBar(title: const Text('本地视频')),
+      appBar: windowBar(title: const Text('本地视频')),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),

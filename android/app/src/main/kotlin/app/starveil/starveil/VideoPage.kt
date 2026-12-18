@@ -2,6 +2,8 @@ package app.starveil.starveil
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.util.Base64
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -19,6 +21,23 @@ internal class VideoPage(private val context: Context) : MethodChannel.MethodCal
     private var pending: MethodChannel.Result? = null
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "openBrowser") {
+            val url = call.argument<String>("url")
+            if (url == null || !url.startsWith("https://") || url.length > 8192 ||
+                url.any { it <= ' ' || it == '\\' } || Uri.parse(url).host.isNullOrEmpty() ||
+                Uri.parse(url).userInfo != null) {
+                return result.error("invalid", null, null)
+            }
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                context.startActivity(intent)
+                result.success(null)
+            } catch (_: RuntimeException) {
+                result.error("unavailable", null, null)
+            }
+            return
+        }
         val key = call.argument<Int>("id") ?: return result.error("invalid", null, null)
         try {
             when (call.method) {
@@ -105,6 +124,6 @@ internal class VideoPage(private val context: Context) : MethodChannel.MethodCal
     }
 
     private companion object {
-        const val READ_VIDEO = """(()=>{for(const n of document.querySelectorAll('video,video source')){const s=n.getAttribute('src')||n.getAttribute('data-src');if(s&&s.length<=8192)return s;}return null;})()"""
+        const val READ_VIDEO = """(()=>{const f=document.querySelector('meta[name="starveil-frame"]')?.content;if(f){const n=document.querySelector(f);if(n?.tagName!=='IFRAME')return null;const u=n.getAttribute('src');return (u&&u!=='about:blank'?u:n.getAttribute('data-src'))||null;}for(const n of document.querySelectorAll('video,video source')){const s=n.getAttribute('src')||n.getAttribute('data-src');if(s&&s.length<=8192)return s;}return null;})()"""
     }
 }

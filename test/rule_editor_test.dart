@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/catalog.dart';
 import 'package:starveil/library.dart';
+import 'package:starveil/main.dart' show previewRuleFile;
 import 'package:starveil/rule_draft.dart';
 import 'package:starveil/rule_editor.dart';
 import 'package:starveil/subscriptions.dart';
@@ -52,6 +53,37 @@ String raw(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
 void main() {
+  testWidgets('文件导入可直接预览规则包，确认前不写入，返回编辑保留规则', (tester) async {
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    final a = fixture('css'), b = fixture('xpath');
+    final rawText = jsonEncode([
+      {...a.data, 'preferSitePlayer': true},
+      b.data,
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => Scaffold(
+            body: TextButton(
+              onPressed: () => previewRuleFile(c, lib, rawText),
+              child: const Text('导入'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tap(tester, '导入');
+    expect(lib.sources, isEmpty);
+    expect(find.textContaining('已确认 0 / 2'), findsOneWidget);
+    await tap(tester, a.name);
+    expect(find.textContaining('优先提供网页播放'), findsOneWidget);
+    await tap(tester, '确认添加');
+    expect(lib.sources.keys, [a.id]);
+    await tap(tester, '返回编辑');
+    expect(jsonDecode(raw(tester)), jsonDecode(rawText));
+  });
+
   for (final file in [
     'source',
     'api',

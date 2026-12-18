@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:html/dom.dart' as dom;
+
 import 'selectors.dart';
 
 part 'rule_request.dart';
@@ -39,6 +41,7 @@ class Source {
       : '${rule!.searchMode.toUpperCase()} → ${rule!.chapterMode.toUpperCase()}';
   Set<String> get domains => {
     if (rule != null) ...rule!.origins,
+    ?rule?.frameOrigin,
     if (rule == null && search != null) Uri.parse(search!).origin,
     for (final b in items) Uri.parse(b.url).origin,
   };

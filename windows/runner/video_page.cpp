@@ -4,6 +4,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <wrl.h>
 
 #include <string>
@@ -202,7 +203,7 @@ struct Page : std::enable_shared_from_this<Page> {
           return S_OK;
         });
     if (FAILED(view->ExecuteScript(
-            LR"JS((()=>{for(const n of document.querySelectorAll('video,video source')){const s=n.getAttribute('src')||n.getAttribute('data-src');if(s&&s.length<=8192)return s;}return null;})())JS",
+            LR"JS((()=>{const f=document.querySelector('meta[name="starveil-frame"]')?.content;if(f){const n=document.querySelector(f);if(n?.tagName!=='IFRAME')return null;const u=n.getAttribute('src');return (u&&u!=='about:blank'?u:n.getAttribute('data-src'))||null;}for(const n of document.querySelectorAll('video,video source')){const s=n.getAttribute('src')||n.getAttribute('data-src');if(s&&s.length<=8192)return s;}return null;})())JS",
             complete.Get())))
       Fail();
   }
@@ -219,6 +220,23 @@ class VideoPageHost {
       if (!call.arguments()) return reply->Error("invalid");
       const auto* args = std::get_if<EncodableMap>(call.arguments());
       if (!args) return reply->Error("invalid");
+      if (call.method_name() == "openBrowser") {
+        auto it = args->find(EncodableValue("url"));
+        if (it == args->end()) return reply->Error("invalid");
+        const auto* raw = std::get_if<std::string>(&it->second);
+        if (!raw || raw->size() > 8192 || raw->rfind("https://", 0) != 0 ||
+            raw->find_first_of(" \r\n\t\\\"") != std::string::npos ||
+            raw->find('\0') != std::string::npos)
+          return reply->Error("invalid");
+        auto host = raw->substr(8, raw->find_first_of("/?#", 8) - 8);
+        if (host.empty() || host.find('@') != std::string::npos)
+          return reply->Error("invalid");
+        const auto url = Wide(*raw);
+        if (url.empty() || reinterpret_cast<INT_PTR>(ShellExecuteW(
+              window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+          return reply->Error("unavailable");
+        return reply->Success();
+      }
       auto key = args->find(EncodableValue("id"));
       if (key == args->end()) return reply->Error("invalid");
       const auto* id = std::get_if<int32_t>(&key->second);

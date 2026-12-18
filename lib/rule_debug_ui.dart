@@ -4,6 +4,7 @@ import 'catalog.dart';
 import 'library.dart';
 import 'rule_debug.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 
 Future<Source?> showRuleDebug(
   BuildContext context,
@@ -80,7 +81,9 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
         : rule?.chapterMode == 'api'
         ? '{"slug":"demo","lines":[{"name":"A","episodes":[{"name":"01","url":"/watch/1"},{"name":"02","url":"/2.mp4"}]}]}'
         : '<ul class="episodes"><li><a href="/watch/1">第01集</a></li><li><a href="/2.mp4">第02集</a></li></ul>';
-    playPage.text = '<div id="player" data-api="/api/play/1"></div>';
+    playPage.text = rule?.frameSelector != null
+        ? '<div id="player"><iframe src="${rule?.frameOrigin ?? ''}/embed/1"></iframe></div>'
+        : '<div id="player" data-api="/api/play/1"></div>';
     samples[RuleStep.resolve]!.text = rule?.playApi != null
         ? '{"data":{"stream":"/1.m3u8"}}'
         : rule?.playJsonPath != null
@@ -284,11 +287,17 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
               ),
               if (needsSample(step)) ...[
                 if (step == RuleStep.resolve &&
+                    widget.source.rule?.frameSelector != null)
+                  sampleField(step, playPage, '外层播放页 HTML（包含 iframe）'),
+                if (step == RuleStep.resolve &&
                     widget.source.rule?.pageBeforeApi == true)
                   sampleField(step, playPage, '播放页 HTML（先读取同源接口）'),
                 sampleField(step, samples[step]!, switch (step) {
                   RuleStep.search => '搜索响应样本',
                   RuleStep.chapters => '分集响应样本',
+                  RuleStep.resolve
+                      when widget.source.rule?.frameSelector != null =>
+                    '内嵌播放器 HTML（srcdoc 可留空）',
                   _ =>
                     widget.source.rule?.playApi != null
                         ? '播放接口 JSON（直链可留空）'
@@ -342,7 +351,7 @@ class _RuleDebugPageState extends State<RuleDebugPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
+    appBar: windowBar(
       title: Text(
         widget.trialAllowed != null
             ? '在线试调'

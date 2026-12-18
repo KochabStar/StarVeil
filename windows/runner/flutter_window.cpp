@@ -1,9 +1,13 @@
 #include "flutter_window.h"
 
+#include <dwmapi.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "site_player.h"
 #include "video_page.h"
+#include "window_chrome.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -26,12 +30,22 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  video_page_ = RegisterVideoPage(GetHandle(), flutter_controller_->engine()->messenger());
+  video_page_ = RegisterVideoPage(GetHandle(),
+                                  flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  MARGINS border{0, 0, 1, 0};
+  DwmExtendFrameIntoClientArea(GetHandle(), &border);
+  SetWindowPos(GetHandle(), nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  chrome_ = RegisterWindowChrome(GetHandle(),
+                                 flutter_controller_->view()->GetNativeWindow(),
+                                 flutter_controller_->engine()->messenger());
+  site_player_ =
+      RegisterSitePlayer(flutter_controller_->view()->GetNativeWindow(),
+                         flutter_controller_->engine()->messenger());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
+  flutter_controller_->engine()->SetNextFrameCallback([&]() { this->Show(); });
 
   // Flutter can complete the first frame before the "show window" callback is
   // registered. The following call ensures a frame is pending to ensure the
@@ -42,6 +56,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  chrome_.reset();
+  site_player_.reset();
   video_page_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -54,6 +70,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (const auto result =
+          HandleChromeMessage(chrome_.get(), hwnd, message, wparam, lparam)) {
+    return *result;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

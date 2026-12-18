@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'catalog.dart';
 import 'library.dart';
 
-/// 一次授权只处理已读取的一份 HTML。原生端使用临时页面并禁用网络访问。
+/// 原生端只处理内存文档。经确认的单层同源 iframe 由 Dart 请求。
 class VideoPageResolver {
   static const _channel = MethodChannel('app.starveil/video_page');
   static const _prefix = '''<!doctype html><meta charset="utf-8">
@@ -15,15 +15,15 @@ class VideoPageResolver {
 <meta http-equiv="x-dns-prefetch-control" content="off">''';
   static int _next = 0;
   final int _id = ++_next;
+  bool _opened = false;
   bool _closed = false;
 
-  Future<String> resolve(UnresolvedVideoPage page) async {
-    final html = '$_prefix${page.html}';
-    if (html.contains('\x00') || utf8.encode(html).length > 1024 * 1024) {
-      throw const FormatException('此页面包含无效字符或超过网页解析的 1 MiB 限制');
-    }
+  Future<String> resolve(
+    UnresolvedVideoPage page, {
+    ReadRule read = readRule,
+  }) async {
     try {
-      return await _read(page, html).timeout(const Duration(seconds: 10));
+      return await _resolve(page, read).timeout(const Duration(seconds: 10));
     } on TimeoutException {
       throw const FormatException('未找到视频。仅支持由页面内联脚本生成的同源视频地址');
     } on MissingPluginException {
@@ -35,17 +35,42 @@ class VideoPageResolver {
     }
   }
 
-  Future<String> _read(UnresolvedVideoPage page, String html) async {
-    if (!_closed) {
-      await _channel.invokeMethod<void>('open', {'id': _id, 'html': html});
+  Future<String> _resolve(UnresolvedVideoPage page, ReadRule read) async {
+    if (!page.needsFrame) return page.media(await _read(page));
+    final path = page.frame == null ? await _read(page) : '';
+    if (_closed) throw const FormatException('已取消网页解析');
+    try {
+      final url = await page.resolveFrame(path, read);
+      if (_closed) throw const FormatException('已取消网页解析');
+      return page.media(url);
+    } on UnresolvedVideoPage catch (inner) {
+      return inner.media(await _read(inner));
+    } on RuleAccessException {
+      rethrow;
+    } on FormatException {
+      throw const FormatException('内嵌播放器未提供可用的同源视频，可尝试原站播放');
+    } on Exception {
+      throw const FormatException('无法读取内嵌播放器，可尝试原站播放');
     }
+  }
+
+  Future<String> _read(UnresolvedVideoPage page) async {
+    if (_closed) throw const FormatException('已取消网页解析');
+    final selector = const HtmlEscape().convert(page.frameSelector ?? '');
+    final html =
+        '$_prefix<meta name="starveil-frame" content="$selector">${page.html}';
+    if (html.contains('\x00') || utf8.encode(html).length > 1024 * 1024) {
+      throw const FormatException('此页面包含无效字符或超过网页解析的 1 MiB 限制');
+    }
+    _opened = true;
+    await _channel.invokeMethod<void>('open', {'id': _id, 'html': html});
     while (!_closed) {
       final json = await _channel.invokeMethod<String>('read', {'id': _id});
       if (_closed) break;
       if (json != null && json.isNotEmpty && json != 'null') {
         final value = jsonDecode(json);
         if (value is String && value.trim().isNotEmpty) {
-          return page.media(value);
+          return value;
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -56,6 +81,7 @@ class VideoPageResolver {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    if (!_opened) return;
     try {
       await _channel.invokeMethod<void>('close', {'id': _id});
     } on PlatformException {
@@ -162,8 +188,10 @@ class _ApprovalState extends State<_Approval> with WidgetsBindingObserver {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 12),
-        const Text(
-          '系统 WebView 将运行已读取页面里的内联脚本，最多等待 10 秒。解析时会拦截网页网络请求，仅把同源 HTTPS 视频地址交给播放器。',
+        Text(
+          widget.page.needsFrame
+              ? '将读取一层同源内嵌播放器，必要时运行内联脚本。网页本身不能联网，仅接受同源 HTTPS 视频，最多等待 10 秒。'
+              : '系统 WebView 将运行已读取页面里的内联脚本，最多等待 10 秒。解析时会拦截网页网络请求，仅把同源 HTTPS 视频地址交给播放器。',
         ),
         const SizedBox(height: 12),
         if (active != null)

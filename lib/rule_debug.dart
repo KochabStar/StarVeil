@@ -91,6 +91,7 @@ Future<int> _readHead(Uri uri) async {
 }
 
 String _failure(RuleStep step, Object error) {
+  if (error is RuleAccessException) return error.message;
   if (error is TimeoutException) return '请求超时，请稍后重试';
   if (error is HandshakeException) return 'HTTPS 连接失败，请检查证书';
   if (error is HttpException) {
@@ -98,7 +99,11 @@ String _failure(RuleStep step, Object error) {
     return code == null ? 'HTTP 请求失败' : 'HTTP $code';
   }
   if (error is IOException) return '网络连接失败，请检查网络或来源状态';
-  if (error is UnresolvedVideoPage) return '页面可能需要运行脚本。调试不会运行脚本，可在播放器尝试「网页解析」';
+  if (error is UnresolvedVideoPage) {
+    return error.needsFrame
+        ? '发现内嵌播放器，请在播放器尝试「网页解析」或原站播放'
+        : '页面可能需要运行脚本。调试不会运行脚本，可在播放器尝试「网页解析」';
+  }
   if (error is FormatException) {
     switch (error.message) {
       case '响应超过 2 MB':
@@ -115,6 +120,9 @@ String _failure(RuleStep step, Object error) {
       case '播放器配置未匹配到媒体地址':
       case '播放地址无效或指向原页面':
       case '播放页提供的接口必须与页面同源':
+      case '内嵌播放器与允许的来源不符':
+      case '未匹配内嵌播放器，请检查 playFrameSelector':
+      case '内嵌播放器地址无效':
         return error.message;
       case '缺少样本':
         return '请填写本步骤的响应样本';
@@ -221,6 +229,7 @@ class RuleDebugger extends ChangeNotifier {
     if (step == RuleStep.resolve) {
       if (rule.data['directMedia'] == true) return {};
       return {
+        'playFrameSelector': ?rule.frameSelector,
         if (rule.playApi == null || rule.pageBeforeApi)
           'playSelector': rule.playSelector,
         'playJsonPath': ?rule.playJsonPath,
@@ -340,7 +349,8 @@ class RuleDebugger extends ChangeNotifier {
       final firstPage =
           step == RuleStep.resolve &&
           !requested &&
-          _active.rule?.pageBeforeApi == true;
+          (_active.rule?.pageBeforeApi == true ||
+              _active.rule?.frameSelector != null);
       requested = true;
       if (_read == null) return _sample(firstPage ? playPageSample : sample);
       final body = await _read(request);
@@ -401,6 +411,8 @@ class RuleDebugger extends ChangeNotifier {
             CheckState.passed,
             !requested
                 ? 'HTTPS 直链格式通过'
+                : _active.rule?.frameSelector != null
+                ? '内嵌播放器已解析 · HTTPS'
                 : _active.rule?.pageBeforeApi == true
                 ? '播放页与同源接口已解析 · HTTPS'
                 : matches.containsKey('urlPath')

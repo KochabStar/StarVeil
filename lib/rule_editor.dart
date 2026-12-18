@@ -9,6 +9,7 @@ import 'rule_debug_ui.dart';
 import 'rule_draft.dart';
 import 'rule_form.dart';
 import 'theme.dart';
+import 'window_frame.dart';
 
 /// 粘贴的内容仅在本机解码。一个链接对应一个 JSON 对象，批量安装逐条确认。
 String _checkedText(String input) {
@@ -63,12 +64,14 @@ class RuleEditor extends StatefulWidget {
     this.initial,
     this.draft,
     this.trial,
+    this.imported = const [],
     this.library,
     required this.preview,
   });
   final Source? initial;
   final Json? draft;
   final Source? trial;
+  final List<Source> imported;
   final Library? library;
   final Future<bool> Function(BuildContext, Source) preview;
 
@@ -80,11 +83,15 @@ class _RuleEditorState extends State<RuleEditor> {
   late final original =
       widget.trial?.data ?? widget.initial?.data ?? widget.draft;
   late final input = TextEditingController(
-    text: original == null ? '' : ruleJson.convert(original),
+    text: widget.imported.isNotEmpty
+        ? jsonEncode(widget.imported.map((s) => s.data).toList())
+        : original == null
+        ? ''
+        : ruleJson.convert(original),
   );
   late RuleDraft? form = widget.trial == null ? null : RuleDraft(original!);
   String? error;
-  List<Source> batch = const [];
+  late List<Source> batch = widget.imported;
   final installed = <String>{};
 
   @override
@@ -276,6 +283,8 @@ class _RuleEditorState extends State<RuleEditor> {
         source.rule!.searchMode != 'css' &&
         source.rule!.chapterMode != 'css' &&
         source.rule!.playApi == null &&
+        source.rule!.frameSelector == null &&
+        source.data['preferSitePlayer'] != true &&
         !source.data.containsKey('playAttribute') &&
         !source.data.containsKey('playSelector');
     final warnings = ruleShareWarnings(source.data);
@@ -326,9 +335,11 @@ class _RuleEditorState extends State<RuleEditor> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
+    appBar: windowBar(
       title: Text(
-        widget.draft != null
+        batch.isNotEmpty && widget.imported.isNotEmpty
+            ? '导入规则文件'
+            : widget.draft != null
             ? '修正规则'
             : widget.initial == null
             ? '新建或粘贴规则'

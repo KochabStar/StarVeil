@@ -13,11 +13,25 @@ typedef _Chapter = ({
 
 /// 只在播放失败时供用户手动选择。诊断和历史记录不会保存页面内容。
 class UnresolvedVideoPage extends FormatException {
-  UnresolvedVideoPage._(this.rule, this.uri, this.html)
-    : super('播放页未匹配到视频或播放器配置');
+  UnresolvedVideoPage._(
+    this.rule,
+    this.uri,
+    this.html, {
+    this.frameSelector,
+    this.frame,
+  }) : super('播放页未匹配到视频或播放器配置');
   final CatalogRule rule;
   final Uri uri;
   final String html;
+  final String? frameSelector;
+  final Uri? frame;
+  bool get needsFrame => frame != null || frameSelector != null;
+
+  Future<String> resolveFrame(String value, ReadRule read) async {
+    if (!needsFrame) throw const FormatException('此页面未授权读取内嵌播放器');
+    final child = frame ?? rule._frameAddress(uri, value);
+    return rule._resolveFrame(child, read);
+  }
 
   String media(String value) {
     if (value.length > 8192 ||
@@ -36,6 +50,10 @@ class UnresolvedVideoPage extends FormatException {
 class CatalogRule {
   CatalogRule(this.data) {
     if (data['deprecated'] == true) throw const FormatException('规则已由作者停用');
+    if (data.containsKey('preferSitePlayer') &&
+        data['preferSitePlayer'] is! bool) {
+      throw const FormatException('preferSitePlayer 需要布尔值');
+    }
     if (data['antiCrawlerConfig']?['enabled'] == true) {
       throw const FormatException('暂不支持需要网页验证的规则');
     }
@@ -81,6 +99,29 @@ class CatalogRule {
     }
     if (data['playSelector'] != null) {
       _validate('css', data, ['playSelector'], []);
+    }
+    if (data['playFrameSelector'] != null) {
+      if (data['directMedia'] == true || playApi != null) {
+        throw const FormatException('内嵌播放器不能与仅直链或播放接口同时使用');
+      }
+      _validate('css', data, ['playFrameSelector'], []);
+    }
+    if (data['playFrameOrigin'] != null) {
+      final raw = requiredText(data, 'playFrameOrigin');
+      final origin = https(raw);
+      if (frameSelector == null ||
+          origin.hasQuery ||
+          origin.hasFragment ||
+          !const {'', '/'}.contains(origin.path) ||
+          !RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(origin.host) ||
+          !{origin.origin, '${origin.origin}/'}.contains(raw.toLowerCase())) {
+        throw const FormatException(
+          'playFrameOrigin 需配合 iframe 选择器，且仅填写固定 HTTPS 域名',
+        );
+      }
+      frameOrigin = origin.origin;
+    } else {
+      frameOrigin = null;
     }
     if (data['playAttribute'] != null) {
       requiredText(data, 'playSelector');
@@ -132,6 +173,9 @@ class CatalogRule {
       : const ['chapterRoads'];
   String get playSelector =>
       data['playSelector'] ?? 'video[src], video source[src]';
+  String? get frameSelector => (data['playFrameSelector'] as String?)?.trim();
+  // 单独约束内嵌页，不能扩大搜索、选集或普通播放页的访问范围。
+  late final String? frameOrigin;
   late final Json searchConfig = searchMode == 'api'
       ? data['searchApiConfig'] as Json
       : data;
@@ -454,23 +498,46 @@ class CatalogRule {
     return lines.values.toList();
   }
 
+  static bool isMedia(Uri uri) => RegExp(
+    r'\.(mp4|m3u8|webm|mkv|m4v|mpd|ts)$',
+    caseSensitive: false,
+  ).hasMatch(uri.path);
+
   Future<String> resolve(
     Binding line,
     ReadRule read, {
     RuleTrace? trace,
   }) async {
     final uri = https(line.url);
-    if (RegExp(
-          r'\.(mp4|m3u8|webm|mkv|m4v|mpd|ts)$',
-          caseSensitive: false,
-        ).hasMatch(uri.path) ||
-        data['directMedia'] == true) {
+    if (isMedia(uri) || data['directMedia'] == true) {
       return line.url;
     }
     final config = playApi;
     if (config == null || pageBeforeApi) {
       final body = await read(_allowed(RuleRequest.get(uri)));
-      final target = _pageTarget(uri, body, trace);
+      final doc = DocumentQuery('css', body);
+      if (frameSelector case final selector?) {
+        final frames = _frames(doc, selector);
+        trace?.call('playFrameSelector', frames.length);
+        final frame = frames.firstOrNull;
+        if (frame?.attributes['srcdoc'] case final inner?) {
+          return _innerTarget(uri, inner, trace);
+        }
+        final path = frame == null ? '' : _framePath(frame);
+        if (path.isEmpty) {
+          if (offersWebView && frameOrigin == null && _hasScript(doc)) {
+            throw UnresolvedVideoPage._(
+              this,
+              uri,
+              body,
+              frameSelector: selector,
+            );
+          }
+          throw const FormatException('未匹配内嵌播放器，请检查 playFrameSelector');
+        }
+        return _resolveFrame(_frameAddress(uri, path), read, trace: trace);
+      }
+      final target = _pageTarget(uri, body, doc, trace, suggestFrame: true);
       if (config == null) return target.toString();
       if (target.origin != uri.origin) {
         throw const FormatException('播放页提供的接口必须与页面同源');
@@ -499,8 +566,66 @@ class CatalogRule {
     return _mediaAddress(request.uri, src).toString();
   }
 
-  Uri _pageTarget(Uri uri, String body, RuleTrace? trace) {
-    final doc = DocumentQuery('css', body);
+  List<dom.Element> _frames(DocumentQuery doc, String selector) => doc
+      .select(doc.root, selector)
+      .whereType<dom.Element>()
+      .where((e) => e.localName == 'iframe')
+      .toList();
+
+  String _framePath(dom.Element frame) {
+    final src = frame.attributes['src']?.trim() ?? '';
+    return src.isEmpty || src == 'about:blank'
+        ? frame.attributes['data-src']?.trim() ?? ''
+        : src;
+  }
+
+  Uri _frameAddress(Uri parent, String value) {
+    if (value.length > 8192 ||
+        value.trim().isEmpty ||
+        value.contains(RegExp(r'[\x00-\x1f]'))) {
+      throw const FormatException('内嵌播放器地址无效');
+    }
+    final child = _mediaAddress(parent, value.trim());
+    if (child.origin != (frameOrigin ?? parent.origin)) {
+      throw const FormatException('内嵌播放器与允许的来源不符');
+    }
+    return child;
+  }
+
+  Future<String> _resolveFrame(
+    Uri child,
+    ReadRule read, {
+    RuleTrace? trace,
+  }) async {
+    final req = RuleRequest.get(child);
+    if (child.origin != frameOrigin) _allowed(req);
+    if (isMedia(child)) return child.toString();
+    return _innerTarget(child, await read(req), trace);
+  }
+
+  // 内层只解析媒体，不能递归请求 iframe 或触发其他接口。
+  String _innerTarget(Uri uri, String body, RuleTrace? trace) =>
+      _pageTarget(uri, body, DocumentQuery('css', body), trace).toString();
+
+  bool _hasScript(DocumentQuery doc) =>
+      doc.select(doc.root, 'script:not([src])').any((node) {
+        final type = doc.field(node, '.', attribute: 'type').toLowerCase();
+        return const {
+              '',
+              'module',
+              'text/javascript',
+              'application/javascript',
+            }.contains(type) &&
+            doc.field(node, '.').isNotEmpty;
+      });
+
+  Uri _pageTarget(
+    Uri uri,
+    String body,
+    DocumentQuery doc,
+    RuleTrace? trace, {
+    bool suggestFrame = false,
+  }) {
     String first(String selector, String? attribute) {
       for (final node in doc.select(doc.root, selector)) {
         final value = doc.field(node, '.', attribute: attribute);
@@ -515,17 +640,28 @@ class CatalogRule {
     }
     trace?.call('playSelector', value.isEmpty ? 0 : 1);
     if (value.isEmpty) {
-      if (offersWebView &&
-          doc.select(doc.root, 'script:not([src])').any((node) {
-            final type = doc.field(node, '.', attribute: 'type').toLowerCase();
-            return const {
-                  '',
-                  'module',
-                  'text/javascript',
-                  'application/javascript',
-                }.contains(type) &&
-                doc.field(node, '.').isNotEmpty;
-          })) {
+      if (offersWebView && suggestFrame) {
+        final frames = _frames(doc, 'iframe');
+        if (frames.length == 1) {
+          final frame = frames.single;
+          if (frame.attributes['srcdoc'] case final inner?) {
+            return Uri.parse(_innerTarget(uri, inner, trace));
+          }
+          final path = _framePath(frame);
+          if (path.isNotEmpty) {
+            Uri? child;
+            try {
+              child = _frameAddress(uri, path);
+            } on FormatException {
+              // 非同源框架不加载，仍可尝试外层页面的内联脚本。
+            }
+            if (child != null) {
+              throw UnresolvedVideoPage._(this, uri, body, frame: child);
+            }
+          }
+        }
+      }
+      if (offersWebView && _hasScript(doc)) {
         throw UnresolvedVideoPage._(this, uri, body);
       }
       throw const FormatException('播放页未匹配到视频或播放器配置');
