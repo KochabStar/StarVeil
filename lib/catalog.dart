@@ -42,6 +42,7 @@ class Source {
   Set<String> get domains => {
     if (rule != null) ...rule!.origins,
     ?rule?.frameOrigin,
+    ?rule?.siteMediaOrigin,
     if (rule == null && search != null) Uri.parse(search!).origin,
     for (final b in items) Uri.parse(b.url).origin,
   };

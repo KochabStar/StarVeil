@@ -269,11 +269,19 @@ void discover(
 }) {
   showPage(
     context,
-    DiscoveryPage(lib, tab, (s) {
-      if (context.mounted) {
-        showPage(context, Details(lib, s.reference, online: s));
-      }
-    }, query: query),
+    DiscoveryPage(
+      lib,
+      tab,
+      (s) {
+        if (context.mounted) {
+          showPage(context, Details(lib, s.reference, online: s));
+        }
+      },
+      query: query,
+      onPlay: (s) {
+        if (context.mounted) quickPlay(context, lib, s.reference, online: s);
+      },
+    ),
   );
 }
 
@@ -775,7 +783,13 @@ class _HomeState extends State<Home> {
 }
 
 class _Works extends StatelessWidget {
-  const _Works(this.lib, this.works, {required this.header});
+  const _Works(
+    this.lib,
+    this.works, {
+    required this.header,
+    this.localOnly = false,
+  });
+  final bool localOnly;
   final Library lib;
   final List<Binding> works;
   final List<Widget> header;
@@ -806,7 +820,10 @@ class _Works extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        onTap: () => showPage(context, Details(lib, b)),
+        onTap: () => showPage(context, Details(lib, b, autoLoad: !localOnly)),
+        onPlay: b.pending || localOnly && !b.local && !b.offline
+            ? null
+            : () => quickPlay(context, lib, b),
       );
     },
   );
@@ -890,6 +907,7 @@ class _SearchPageState extends State<SearchPage> {
     return _Works(
       lib,
       hits,
+      localOnly: local,
       header: [
         TextField(
           controller: input,
@@ -969,16 +987,110 @@ class _SearchPageState extends State<SearchPage> {
   }
 }
 
-class Details extends StatelessWidget {
-  const Details(this.lib, this.work, {super.key, this.online});
+void quickPlay(
+  BuildContext context,
+  Library lib,
+  Binding work, {
+  Subject? online,
+}) {
+  final ep = startingEpisode(lib, work, lib.episodes(work));
+  if (ep != null) {
+    play(context, lib, ep);
+  } else {
+    showPage(context, Details(lib, work, online: online, autoplay: true));
+  }
+}
+
+// 从同一作品中选取可续播条目。已有进度不跨剪辑自动套用。
+Episode? startingEpisode(Library lib, Binding work, List<Episode> episodes) {
+  final saved = lib.resume(work.work);
+  final available = episodes.where((e) => e.lines.isNotEmpty);
+  if (saved != null) {
+    return available
+        .where(
+          (e) =>
+              e.id == saved.item && e.lines.any((b) => b.sameCut(saved.line)),
+        )
+        .firstOrNull;
+  }
+  final regular = available.where((e) => e.info.kind == 'regular');
+  return regular.where((e) => lib.history[e.id]?.done != true).firstOrNull ??
+      regular.firstOrNull ??
+      available.firstOrNull;
+}
+
+class Details extends StatefulWidget {
+  const Details(
+    this.lib,
+    this.work, {
+    super.key,
+    this.online,
+    this.autoplay = false,
+    this.autoLoad = true,
+  });
   final Subject? online;
   final Library lib;
   final Binding work;
+  final bool autoplay, autoLoad;
+  @override
+  State<Details> createState() => _DetailsState();
+}
+
+class _DetailsState extends State<Details> {
+  Library get lib => widget.lib;
+  Binding get work => widget.work;
+  Subject? get online => widget.online;
+  bool loading = false;
+  String? loadError;
+  RuleAccessException? access;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.autoLoad || online != null || !canRefresh) return;
+    if ((work.entry || widget.autoplay) &&
+        lib.episodes(work).every((e) => e.lines.isEmpty)) {
+      loadEpisodes(autoplay: widget.autoplay);
+    }
+  }
+
+  bool get canRefresh =>
+      lib.sources[work.source]?.search != null &&
+      !lib.disabled.contains(work.source);
+
+  void playLoaded() {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final ep = startingEpisode(lib, work, lib.episodes(work));
+    if (ep != null) play(context, lib, ep);
+  }
+
+  Future<void> loadEpisodes({bool autoplay = false}) async {
+    if (loading || !canRefresh) return;
+    final source = lib.sources[work.source]!;
+    setState(() {
+      loading = true;
+      loadError = null;
+      access = null;
+    });
+    RuleAccessException? restriction;
+    final ok = await lib.refresh(work, onAccess: (e) => restriction = e);
+    if (!mounted) return;
+    setState(() {
+      loading = false;
+      if (!ok && lib.current(source)) {
+        access = restriction;
+        loadError = restriction?.message ?? '无法加载分集，请检查网络和选集规则';
+      }
+    });
+    if (autoplay && ok && lib.current(source)) playLoaded();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: lib,
     builder: (context, _) {
       final episodes = lib.episodes(work);
+      final start = startingEpisode(lib, work, episodes);
       final noLines = episodes.every((e) => e.lines.isEmpty);
       final pending = lib.active.where((b) => b.work == work.work && b.pending);
       final saved = lib.favorites.containsKey(work.work);
@@ -1013,6 +1125,47 @@ class Details extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.all(18),
               children: [
+                if (loading) ...[
+                  const LinearProgressIndicator(),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text('正在加载分集…'),
+                  ),
+                ] else if (start != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: Text(
+                        '${lib.resume(work.work) == null ? '播放' : '续播'} · ${start.info.label}',
+                      ),
+                      onPressed: () => play(context, lib, start),
+                    ),
+                  ),
+                if (loadError != null) Text(loadError!),
+                if (subjectId != null && lib.searchable.isNotEmpty)
+                  EpisodeLookup(
+                    lib,
+                    work,
+                    onPlay: playLoaded,
+                    autoSearch:
+                        widget.autoplay &&
+                        widget.autoLoad &&
+                        noLines &&
+                        (online != null || !canRefresh),
+                  ),
+                if (access != null &&
+                    canRefresh &&
+                    lib.sources[work.source]?.rule != null)
+                  TextButton(
+                    onPressed: () => showSourceSite(
+                      context,
+                      lib,
+                      lib.sources[work.source]!,
+                      reason: access?.message,
+                    ),
+                    child: const Text('打开原站'),
+                  ),
                 if (online != null)
                   SubjectPanel(
                     lib,
@@ -1070,7 +1223,7 @@ class Details extends StatelessWidget {
                     icon: const Icon(Icons.sync),
                     label: const Text('同步 Bangumi 追番进度'),
                   ),
-                if (online != null && noLines)
+                if (online != null && noLines && lib.searchable.isEmpty)
                   Padding(
                     padding: EdgeInsets.only(top: 18),
                     child: Text(
@@ -1078,8 +1231,6 @@ class Details extends StatelessWidget {
                       style: TextStyle(color: context.muted),
                     ),
                   ),
-                if (subjectId != null && lib.searchable.isNotEmpty)
-                  EpisodeLookup(lib, work),
                 for (final group
                     in episodes.map((ep) => ep.info.group).toSet()) ...[
                   Section(
@@ -1092,103 +1243,61 @@ class Details extends StatelessWidget {
                         .replaceFirst(RegExp(r'特别篇 \d+'), '特别篇'),
                   ),
                   for (final e in episodes.where((e) => e.info.group == group))
-                    Builder(
-                      builder: (context) {
-                        final webFirst = preferSite(lib, e);
-                        return ListTile(
-                          title: Text(e.info.label),
-                          subtitle: Text(
-                            e.lines.isEmpty
-                                ? '暂无可用来源'
-                                : [
-                                    if (follow?.unread.contains(e.id) == true &&
-                                        !lib.history.containsKey(e.id))
-                                      '新集',
-                                    '${e.lines.length} 条线路',
-                                    if (webFirst) '网页优先',
-                                    lib.history[e.id]?.done == true
-                                        ? '已看'
-                                        : clock(
-                                            lib.history[e.id]?.position ??
-                                                Duration.zero,
-                                          ),
-                                  ].join(' · '),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (webFirst)
-                                IconButton(
-                                  tooltip: '原生播放',
-                                  icon: const Icon(
-                                    Icons.smart_display_outlined,
-                                  ),
-                                  onPressed: () => play(context, lib, e),
-                                )
-                              else if (e.lines.any(
-                                (b) =>
-                                    supportsSite(lib, b) &&
-                                    (lib.history[e.id] == null ||
-                                        b.sameCut(lib.history[e.id]!.line)),
+                    ListTile(
+                      title: Text(e.info.label),
+                      subtitle: Text(
+                        e.lines.isEmpty
+                            ? '暂无可用来源'
+                            : [
+                                if (follow?.unread.contains(e.id) == true &&
+                                    !lib.history.containsKey(e.id))
+                                  '新集',
+                                '${e.lines.length} 条线路',
+                                lib.history[e.id]?.done == true
+                                    ? '已看'
+                                    : clock(
+                                        lib.history[e.id]?.position ??
+                                            Duration.zero,
+                                      ),
+                              ].join(' · '),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (e.lines.any(
+                            (b) =>
+                                supportsSite(lib, b) &&
+                                (lib.history[e.id] == null ||
+                                    b.sameCut(lib.history[e.id]!.line)),
+                          ))
+                            IconButton(
+                              tooltip: '网页播放',
+                              icon: const Icon(Icons.language),
+                              onPressed: () => playEpisodePage(context, lib, e),
+                            ),
+                          if (lib.downloads.available &&
+                              e.lines.any(
+                                (b) => !b.offline && !b.local && !b.pending,
                               ))
-                                IconButton(
-                                  tooltip: '网页播放',
-                                  icon: const Icon(Icons.language),
-                                  onPressed: () =>
-                                      playEpisodePage(context, lib, e),
-                                ),
-                              if (lib.downloads.available &&
-                                  e.lines.any(
-                                    (b) => !b.offline && !b.local && !b.pending,
-                                  ))
-                                DownloadButton(lib.downloads, e),
-                              Icon(
-                                webFirst
-                                    ? Icons.language
-                                    : Icons.play_circle_outline,
-                              ),
-                            ],
-                          ),
-                          enabled: e.lines.isNotEmpty,
-                          onTap: () => webFirst
-                              ? playEpisodePage(context, lib, e)
-                              : play(context, lib, e),
-                        );
-                      },
+                            DownloadButton(lib.downloads, e),
+                          const Icon(Icons.play_circle_outline),
+                        ],
+                      ),
+                      enabled: e.lines.isNotEmpty,
+                      onTap: () => play(context, lib, e),
                     ),
                 ],
-                if ((noLines || follow != null && subjectId == null) &&
-                    lib.sources[work.source]?.search != null &&
-                    !lib.disabled.contains(work.source))
+                if (!loading &&
+                    (noLines || follow != null && subjectId == null) &&
+                    canRefresh)
                   TextButton(
-                    onPressed: () async {
-                      final source = lib.sources[work.source];
-                      RuleAccessException? restriction;
-                      final ok = await lib.refresh(
-                        work,
-                        onAccess: (e) => restriction = e,
-                      );
-                      if (!ok && context.mounted) {
-                        if (restriction != null &&
-                            source != null &&
-                            source.rule != null &&
-                            lib.current(source)) {
-                          await showSourceSite(
-                            context,
-                            lib,
-                            source,
-                            reason: restriction!.message,
-                          );
-                        } else {
-                          message(
-                            context,
-                            restriction?.message ?? '无法加载分集，请检查网络和选集规则',
-                          );
-                        }
-                      }
-                    },
+                    onPressed: () => loadEpisodes(autoplay: widget.autoplay),
                     child: Text(
-                      work.entry && episodes.isEmpty ? '加载分集' : '刷新在线分集',
+                      loadError != null
+                          ? '重试加载分集'
+                          : work.entry && episodes.isEmpty
+                          ? '加载分集'
+                          : '刷新在线分集',
                     ),
                   ),
                 if (noLines &&

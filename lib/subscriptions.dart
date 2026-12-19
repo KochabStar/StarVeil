@@ -120,7 +120,9 @@ Future<bool> previewSource(
                     : '播放 · HTTPS 直链或静态视频标签',
               ),
               if (rule.data['preferSitePlayer'] == true)
-                const Text('打开分集时优先提供网页播放，联网加载原站前需确认。'),
+                const Text('使用内置播放器。Windows 解析失败时可以在临时环境加载站点脚本，不使用登录状态。'),
+              if (rule.siteMediaOrigin case final origin?)
+                Text('动态解析额外允许的媒体来源 · $origin'),
               if (rule.frameSelector != null)
                 Text(
                   '内嵌播放器 · 额外读取一层 iframe · ${rule.frameOrigin ?? '仅限与播放页同源'}',

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -11,12 +12,100 @@ import 'package:starveil/downloads.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 import 'package:starveil/player.dart';
+import 'package:starveil/posters.dart';
+import 'package:starveil/site_player.dart';
 
 import '../test/support/rule_http.dart';
+
+// 只把测试规则解析出的固定地址映射到本机样片。
+class _QuickLibrary extends Library {
+  _QuickLibrary() : super(sqlite3.openInMemory());
+  int requests = 0;
+  String? parsed;
+
+  @override
+  Future<bool> refresh(
+    Binding ref, {
+    ReadRule read = readRule,
+    void Function(RuleAccessException)? onAccess,
+  }) => super.refresh(
+    ref,
+    read: (_) async {
+      requests++;
+      return '<ul class="episodes"><li><a href="/watch/1">01</a></li></ul>';
+    },
+  );
+
+  @override
+  Future<String> address(Binding b) async {
+    final url = await sources[b.source]!.rule!.resolve(
+      b,
+      (_) async =>
+          '<script>var player_aaaa={"encrypt":0,"url":"/sample.mp4"}</script>',
+    );
+    parsed = url;
+    return File(const String.fromEnvironment('SAMPLE')).uri.toString();
+  }
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
+  testWidgets('旧网页优先规则长按封面播放，自动加载分集并在内置播放器续播', (tester) async {
+    final lib = _QuickLibrary();
+    addTearDown(lib.dispose);
+    final config =
+        jsonDecode(await rootBundle.loadString('examples/xpath.json')) as Json;
+    final source = Source.parse(
+      jsonEncode({...config, 'preferSitePlayer': true}),
+    );
+    lib.install(source);
+    final entry = (await source.lookup(
+      '样本',
+      read: (_) async =>
+          '<article class="work"><h3><a href="/show">样本</a></h3></article>',
+    )).single;
+    lib.cacheResults([entry]);
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+    Future<void> checkPlayer() async {
+      for (var i = 0; i < 90 && find.byTooltip('暂停').evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 180));
+        if (find.text('重试').evaluate().isNotEmpty) break;
+      }
+      expect(lib.parsed, 'https://media.example.org/sample.mp4');
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(find.byType(SitePlayer), findsNothing);
+      expect(find.byTooltip('暂停'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1200));
+      await tester.tap(find.byTooltip('暂停'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(lib.resume()!.line.url, 'https://media.example.org/watch/1');
+      expect(lib.requests, 1);
+    }
+
+    final card = find.byType(PosterCard).first;
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: card, matching: find.byType(IconButton)),
+      findsNothing,
+    );
+    await tester.longPress(card);
+    await checkPlayer();
+    final first = lib.resume()!.position;
+    expect(first, greaterThan(Duration.zero));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final tile = find.text('第 1 季 · 第 1 集');
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await checkPlayer();
+    expect(lib.resume()!.position, greaterThan(first));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 300));
+  });
   testWidgets('实际解码、暂停、返回与本地续播', (tester) async {
     const sample = String.fromEnvironment('SAMPLE');
     expect(

@@ -193,7 +193,12 @@ class _RuleFormState extends State<RuleForm> {
       }),
       if (['page', 'pageApi'].contains(draft.playback)) ...[
         if (draft.playback == 'page') ...[
-          toggle('preferSitePlayer', '点选分集时优先提供网页播放'),
+          toggle('preferSitePlayer', '启用动态视频解析（Windows 可临时加载站点脚本）'),
+          field(
+            'siteMediaOrigin',
+            '动态解析允许的额外媒体来源（可选）',
+            hint: '留空仅同源，或 https://cdn.example.org',
+          ),
           field(
             'playFrameSelector',
             'iframe · CSS 选择器（可选）',

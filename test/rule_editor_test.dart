@@ -77,7 +77,7 @@ void main() {
     expect(lib.sources, isEmpty);
     expect(find.textContaining('已确认 0 / 2'), findsOneWidget);
     await tap(tester, a.name);
-    expect(find.textContaining('优先提供网页播放'), findsOneWidget);
+    expect(find.textContaining('使用内置播放器'), findsOneWidget);
     await tap(tester, '确认添加');
     expect(lib.sources.keys, [a.id]);
     await tap(tester, '返回编辑');

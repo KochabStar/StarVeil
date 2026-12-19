@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart' show MediaKit;
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/catalog.dart';
 import 'package:starveil/library.dart';
@@ -13,9 +14,13 @@ import 'package:starveil/site_browser.dart';
 import 'package:starveil/site_player.dart';
 import 'package:starveil/theme.dart';
 
+import 'site_native.dart';
+
 const _channel = MethodChannel('app.starveil/site_player');
 const _folder = String.fromEnvironment('SITE_RULES');
 const _sample = String.fromEnvironment('SITE_SAMPLE');
+const _minPlaying = int.fromEnvironment('SITE_MIN_PLAYING');
+const _minNative = int.fromEnvironment('SITE_MIN_NATIVE');
 
 // 临时浏览器只记录播放器阶段和画面状态，不保存账号、网址、脚本或视频帧。
 const _status = r'''(() => {
@@ -55,9 +60,18 @@ void main() {
   testWidgets(
     '显式指定外部规则目录和样本时才联网验证站内播放器',
     (tester) async {
-      final lib = Library(sqlite3.openInMemory());
-      addTearDown(lib.dispose);
-      final names = const String.fromEnvironment('SITE_NAMES').split(',');
+      final names = const String.fromEnvironment('SITE_NAMES')
+          .split(',')
+          .map((s) => s.trim())
+          .toSet();
+      expect(names, isNot(contains('')));
+      expect(
+        _minPlaying,
+        inInclusiveRange(1, names.length),
+        reason: '联网前需显式指定 SITE_MIN_PLAYING，至少为 1',
+      );
+      expect(_minNative, inInclusiveRange(0, names.length));
+      if (_minNative > 0) MediaKit.ensureInitialized();
       final files =
           Directory(_folder)
               .listSync()
@@ -66,16 +80,20 @@ void main() {
               .toList()
             ..sort((a, b) => a.path.compareTo(b.path));
       var checked = 0;
-      int sustained = 0;
+      int sustained = 0, native = 0;
       for (final file in files) {
         final s = Source.parse(file.readAsStringSync());
         if (!names.contains(s.name)) continue;
         checked++;
-        lib.install(s);
+        final lib = Library(sqlite3.openInMemory())..install(s);
         var stage = 'search';
         try {
           final hits = await s.lookup(_sample);
           final matched = hits.where((e) => e.title.contains(_sample));
+          if (matched.isEmpty) {
+            debugPrint('site: ${s.name} search no-match');
+            continue;
+          }
           final work =
               matched.where((e) => e.title == _sample).firstOrNull ??
               matched.first;
@@ -89,7 +107,9 @@ void main() {
             defaultValue: 1,
           );
           if (lineNumber < 1 || first.length < lineNumber) {
-            debugPrint('site: ${s.name} missing-line');
+            debugPrint(
+              'site: ${s.name} episodes missing-line count=${first.length}',
+            );
             continue;
           }
           final line = first.elementAt(lineNumber - 1);
@@ -117,6 +137,7 @@ void main() {
           final request = opened;
           if (request == null) throw StateError('未能打开网页环境');
           stage = 'reading';
+          final stages = <String>{'search', 'episodes', 'open'};
           var result = 'navigated';
           bool started = false;
           for (
@@ -146,11 +167,13 @@ void main() {
               result = status as String;
             }
             if (result == 'frames') started = true;
+            stages.add(result);
             if (result == 'sustained' || result == 'interactive') break;
             if (raw != null) {
-              final frame = await _channel.invokeMethod<int>('frameStatus', {
-                'id': request,
-              });
+              final frame = await _channel
+                  .invokeMethod<int>('frameStatus', {'id': request})
+                  .timeout(const Duration(seconds: 4));
+              if (frame == 3) stages.add('frame-started');
               if (frame == 4) {
                 result = 'frame-sustained';
                 break;
@@ -158,35 +181,60 @@ void main() {
               if (frame == 3) started = true;
               if (frame == 2) result = 'frame-ready';
               if (frame == 1 && result != 'ready') result = 'frame-video';
+              stages.add(result);
             }
           }
           if (result.endsWith('sustained')) {
             sustained++;
             try {
-              final candidate = await currentSiteMedia(request, page);
-              result += candidate == null ? ' web-only' : ' native-candidate';
+              final candidate = await currentSiteMedia(
+                request,
+                page,
+                mediaOrigin: s.rule?.siteMediaOrigin,
+              );
+              if (candidate == null) {
+                result += ' web-only';
+              } else if (_minNative == 0) {
+                result += ' native-candidate';
+              } else {
+                stage = 'native';
+                final status = await checkNativePlayback(
+                  tester,
+                  lib,
+                  line,
+                  candidate,
+                );
+                if (status == 'native-sustained') native++;
+                result += ' $status';
+              }
             } on Exception {
               result += ' native-unknown';
             }
           } else if (started && result != 'interactive') {
             result = 'started-only';
           }
-          debugPrint('site: ${s.name} $result');
-        } on RuleAccessException {
-          debugPrint('site: ${s.name} $stage restricted');
+          debugPrint(
+            'site: ${s.name} line=$lineNumber ${stages.join(" > ")} | $result',
+          );
+        } on RuleAccessException catch (e) {
+          debugPrint('site: ${s.name} $stage ${e.message}');
+        } on HttpException catch (e) {
+          final status = RegExp(r'^HTTP \d{3}$').hasMatch(e.message)
+              ? e.message
+              : 'http-error';
+          debugPrint('site: ${s.name} $stage $status');
         } catch (e) {
           debugPrint('site: ${s.name} $stage ${e.runtimeType}');
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(milliseconds: 350));
+          lib.dispose();
         }
       }
-      expect(checked, names.toSet().length);
-      debugPrint('site: sustained $sustained / $checked');
-      expect(
-        sustained,
-        greaterThanOrEqualTo(const int.fromEnvironment('SITE_MIN_PLAYING')),
-      );
+      expect(checked, names.length);
+      debugPrint('site: sustained $sustained / $checked, native $native');
+      expect(sustained, greaterThanOrEqualTo(_minPlaying));
+      expect(native, greaterThanOrEqualTo(_minNative));
     },
     skip:
         !Platform.isWindows ||

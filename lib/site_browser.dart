@@ -12,22 +12,6 @@ bool supportsSite(Library lib, Binding line) {
       siteDestination(source, line: line) != null;
 }
 
-// 只有可选线路均使用站内播放时才改变默认入口，优先保留离线下载和直接媒体。
-bool preferSite(Library lib, Episode episode) {
-  if (lib.private || episode.lines.isEmpty) return false;
-  final previous = lib.history[episode.id]?.line;
-  var found = false;
-  for (final line in episode.lines) {
-    if (previous != null && !line.sameCut(previous)) continue;
-    if (lib.sources[line.source]?.data['preferSitePlayer'] != true ||
-        !supportsSite(lib, line)) {
-      return false;
-    }
-    found = true;
-  }
-  return found;
-}
-
 Future<({Binding line, Uri media})?> playFromSite(
   BuildContext context,
   Library lib,
@@ -164,6 +148,10 @@ Future<Uri?> showSourceSite(
             const Text('站内网页会加载原站脚本及第三方资源，按来源保存登录状态。可在规则管理清除本站网页数据。仅对可信站点使用。'),
           const SizedBox(height: 8),
           const Text('网页登录仅在所选环境中生效，不会同步到规则请求。'),
+          if (line != null &&
+              !lib.private &&
+              source.rule?.siteMediaOrigin != null)
+            Text('手动切换原生播放时还允许访问 ${source.rule!.siteMediaOrigin}。'),
         ],
       ),
       actions: [
@@ -180,12 +168,23 @@ Future<Uri?> showSourceSite(
       ],
     ),
   );
-  if (allow == null ||
-      !context.mounted ||
-      !lib.current(source) ||
-      siteDestination(source, line: line) != uri) {
-    return null;
+  bool available() =>
+      lib.current(source) && siteDestination(source, line: line) == uri;
+  if (allow == null || !context.mounted || !available()) return null;
+  Future<void> openBrowser() async {
+    if (!context.mounted || !available()) return;
+    try {
+      await const MethodChannel('app.starveil/video_page')
+          .invokeMethod<void>('openBrowser', {'url': uri.toString()});
+    } on Exception {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法打开系统浏览器，请检查默认浏览器设置')));
+      }
+    }
   }
+
   if (allow) {
     if (lib.private) return null;
     return Navigator.of(context).push(
@@ -199,18 +198,11 @@ Future<Uri?> showSourceSite(
           playback: line != null,
           routeName: line?.data['road'] as String?,
           onChooseLine: onChooseLine,
+          onOpenBrowser: openBrowser,
         ),
       ),
     );
   }
-  try {
-    await const MethodChannel('app.starveil/video_page')
-        .invokeMethod<void>('openBrowser', {'url': uri.toString()});
-  } on Exception {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('无法打开系统浏览器，请检查默认浏览器设置')));
-    }
-  }
+  await openBrowser();
   return null;
 }

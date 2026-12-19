@@ -284,6 +284,7 @@ class _RuleEditorState extends State<RuleEditor> {
         source.rule!.chapterMode != 'css' &&
         source.rule!.playApi == null &&
         source.rule!.frameSelector == null &&
+        source.rule!.siteMediaOrigin == null &&
         source.data['preferSitePlayer'] != true &&
         !source.data.containsKey('playAttribute') &&
         !source.data.containsKey('playSelector');

@@ -110,6 +110,7 @@ class RuleDraft {
         skip.addAll([
           'playFrameSelector',
           'playFrameOrigin',
+          'siteMediaOrigin',
           'preferSitePlayer',
         ]);
       }

@@ -10,7 +10,7 @@
 
 - [Kazumi 的视频源服务](https://github.com/Predidit/Kazumi/blob/ac7ccfc8e99090777558fad909fd1528da692893/lib/services/video_source/webview_video_source_service.dart)串行处理同一 WebView 上的加载任务，等待视频源事件，支持取消和超时，完成后卸载页面。[Windows 实现](https://github.com/Predidit/Kazumi/blob/ac7ccfc8e99090777558fad909fd1528da692893/lib/webview/video/impl/video_webview_windows_impl.dart)区分 HLS 和其他视频源。
 - [Animeko 的网页提取接口](https://github.com/open-ani/animeko/blob/240f7aeb38bfa08f9169212837f10fe464dc1149/app/shared/app-data/src/commonMain/kotlin/domain/media/resolver/WebViewVideoExtractor.kt)将网页加载和资源匹配分离。桌面版使用 CEF，Android 使用系统 WebView。其[数据源代码地图](https://github.com/open-ani/animeko/blob/main/docs/contributing/code/media/media-code-map.md)解释了搜索、选集和视频解析之间的数据流。
-- StarVeil 采用可见网页、按来源分区、关闭后释放视图的方式。用户可手动切回原生播放器。只接受当前分集页上唯一、不含账号信息、查询参数和片段的同源 HTTPS 媒体候选。需原站会话或跨域播放器的内容在站内网页观看。原站播放不会更新原生播放进度。
+- StarVeil 采用可见网页、按来源分区、关闭后释放视图的方式。用户可手动切回原生播放器。12 月 19 日起，唯一且不含账号、查询参数和片段的 HTTPS 媒体候选默认限分集页同源，规则还可声明一个固定 CDN 域名。需原站会话或跨域播放器的内容在站内网页观看。原站播放不会更新原生播放进度。
 
 ## 按使用场景对照
 

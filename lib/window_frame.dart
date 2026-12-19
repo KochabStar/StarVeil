@@ -45,11 +45,15 @@ AppBar windowBar({
   );
 }
 
-Future<void> _invoke(String method) async {
+Future<Object?> _invoke(String method) async {
   try {
-    await _channel.invokeMethod<void>(method);
+    return await _channel.invokeMethod<Object>(method);
   } on MissingPluginException {
     // 非 Windows 宿主运行组件测试时没有原生窗口。
+    return null;
+  } on PlatformException {
+    // 窗口销毁时可能仍有排队中的命令。
+    return null;
   }
 }
 
@@ -57,18 +61,17 @@ Future<void> _invoke(String method) async {
 final _maximized = _watchWindow();
 ValueNotifier<bool> _watchWindow() {
   final value = ValueNotifier(false);
+  var notified = false;
   _channel.setMethodCallHandler((call) async {
     if (call.method == 'maximized' && call.arguments is bool) {
+      notified = true;
       value.value = call.arguments as bool;
     }
   });
   unawaited(
-    _channel
-        .invokeMethod<bool>('isMaximized')
-        .then<void>((v) {
-          if (v != null) value.value = v;
-        })
-        .onError<MissingPluginException>((_, _) {}),
+    _invoke('isMaximized').then<void>((v) {
+      if (!notified && v is bool) value.value = v;
+    }),
   );
   return value;
 }

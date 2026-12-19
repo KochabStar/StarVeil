@@ -55,7 +55,8 @@ std::wstring Origin(const std::wstring& url) {
 
 // The site owns its player and cookies. No page-to-host bridge, credential
 // export, download, permission prompts or external protocol activation.
-bool Configure(ICoreWebView2* site, const std::wstring& origin) {
+bool Configure(ICoreWebView2* site, const std::wstring& origin,
+               const std::wstring& episode) {
   ComPtr<ICoreWebView2_18> browser;
   ComPtr<ICoreWebView2Settings> settings;
   ComPtr<ICoreWebView2Settings4> modern;
@@ -75,11 +76,12 @@ bool Configure(ICoreWebView2* site, const std::wstring& origin) {
   EventRegistrationToken token{};
   return SUCCEEDED(browser->add_NavigationStarting(
              Callback<ICoreWebView2NavigationStartingEventHandler>(
-                 [origin](ICoreWebView2*,
+                 [origin, episode](ICoreWebView2*,
                           ICoreWebView2NavigationStartingEventArgs* args) {
                    LPWSTR uri = nullptr;
                    bool allowed = SUCCEEDED(args->get_Uri(&uri)) && uri &&
-                                  Origin(uri) == origin;
+                                  Origin(uri) == origin &&
+                                  (episode.empty() || episode == uri);
                    CoTaskMemFree(uri);
                    return args->put_Cancel(!allowed);
                  })
@@ -134,6 +136,74 @@ struct Site : std::enable_shared_from_this<Site> {
   std::wstring profile;
   std::wstring url;
   bool playback = false;
+  bool resolving = false;
+  std::string resource;
+  bool ambiguous = false;
+
+  // Observe only successful video responses in the temporary player. Do not
+  // read bodies, cookies, request headers or URLs with credentials/parameters.
+  void Observe(ICoreWebView2WebResourceResponseReceivedEventArgs* args) {
+    ComPtr<ICoreWebView2WebResourceRequest> request;
+    ComPtr<ICoreWebView2WebResourceResponseView> response;
+    ComPtr<ICoreWebView2HttpResponseHeaders> headers;
+    int status = 0;
+    if (ambiguous || FAILED(args->get_Response(&response)) || !response ||
+        FAILED(response->get_StatusCode(&status)) ||
+        (status != 200 && status != 206) ||
+        FAILED(response->get_Headers(&headers)) || !headers)
+      return;
+    LPWSTR raw = nullptr;
+    if (FAILED(headers->GetHeader(L"Content-Type", &raw)) || !raw) return;
+    std::wstring type(raw);
+    CoTaskMemFree(raw);
+    type = type.substr(0, type.find(L';'));
+    if (_wcsicmp(type.c_str(), L"video/mp4") &&
+        _wcsicmp(type.c_str(), L"video/webm") &&
+        _wcsicmp(type.c_str(), L"application/vnd.apple.mpegurl") &&
+        _wcsicmp(type.c_str(), L"application/x-mpegurl") &&
+        _wcsicmp(type.c_str(), L"audio/mpegurl") &&
+        _wcsicmp(type.c_str(), L"application/octet-stream"))
+      return;
+    raw = nullptr;
+    if (FAILED(args->get_Request(&request)) || !request ||
+        FAILED(request->get_Uri(&raw)) || !raw)
+      return;
+    std::wstring address(raw);
+    CoTaskMemFree(raw);
+    if (address.size() > 4096 || address.rfind(L"https://", 0) != 0 ||
+        address.find_first_of(L"?#") != std::wstring::npos ||
+        Origin(address).empty())
+      return;
+    const auto dot = address.find_last_of(L'.');
+    if (dot == std::wstring::npos) return;
+    const wchar_t* suffix = address.c_str() + dot;
+    if (_wcsicmp(suffix, L".m3u8") && _wcsicmp(suffix, L".mp4") &&
+        _wcsicmp(suffix, L".webm") && _wcsicmp(suffix, L".m4v"))
+      return;
+    std::string value;
+    for (wchar_t c : address) {
+      if (c < 33 || c > 126) return;
+      value.push_back(static_cast<char>(c));
+    }
+    if (resource.empty()) resource = value;
+    if (resource != value) ambiguous = true;
+  }
+
+  bool WatchMedia() {
+    ComPtr<ICoreWebView2_8> media;
+    EventRegistrationToken token{};
+    return SUCCEEDED(view.As(&media)) && SUCCEEDED(media->put_IsMuted(TRUE)) &&
+           SUCCEEDED(media->add_WebResourceResponseReceived(
+               Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
+                   [weak = weak_from_this()](
+                       ICoreWebView2*,
+                       ICoreWebView2WebResourceResponseReceivedEventArgs* args) {
+                     if (auto site = weak.lock()) site->Observe(args);
+                     return S_OK;
+                   })
+                   .Get(),
+               &token));
+  }
 #ifdef _DEBUG
   bool test_private = false;
   // The opt-in live test only observes playback state, never frame URLs or
@@ -291,10 +361,11 @@ struct Site : std::enable_shared_from_this<Site> {
           &token);
     }
 #endif
-    if (!Configure(view.Get(), Origin(url)) ||
+    if (!Configure(view.Get(), Origin(url), resolving ? url : L"") ||
+        (resolving && !WatchMedia()) ||
         FAILED(controller->put_Bounds(bounds)) ||
         FAILED(view->Navigate(url.c_str())) ||
-        FAILED(controller->put_IsVisible(TRUE)))
+        (!resolving && FAILED(controller->put_IsVisible(TRUE))))
       return Finish(false);
     Finish(true);
   }
@@ -334,6 +405,8 @@ struct Site : std::enable_shared_from_this<Site> {
                   FAILED(
                       modern->CreateCoreWebView2ControllerOptions(&options)) ||
                   FAILED(options->put_ProfileName(page->profile.c_str())) ||
+                  (page->resolving &&
+                   FAILED(options->put_IsInPrivateModeEnabled(TRUE))) ||
 #ifdef _DEBUG
                   (page->test_private &&
                    FAILED(options->put_IsInPrivateModeEnabled(TRUE))) ||
@@ -368,7 +441,7 @@ class SitePlayerHost {
         if (page_ && page_->id == *id) page_.reset();
         return reply->Success();
       }
-      if (clear || method == "open") {
+      if (clear || method == "open" || method == "resolve") {
         if (page_ && (clear || page_->id == 0) && (page_->id || page_->pending))
           return reply->Error("busy");
         auto profile = Arg<std::string>(*args, "profile");
@@ -385,13 +458,15 @@ class SitePlayerHost {
           const auto url = Arg<std::string>(*args, "url");
           if (!url || url->size() > 8192 ||
               url->find('\0') != std::string::npos ||
-              !Bounds(*args, &site->bounds))
+              (method == "open" && !Bounds(*args, &site->bounds)))
             return reply->Error("invalid");
           site->url.assign(url->begin(), url->end());
           if (Origin(site->url).empty()) return reply->Error("invalid");
           site->id = *id;
+          site->resolving = method == "resolve";
+          if (site->resolving) site->bounds = {0, 0, 1024, 576};
           const bool* playback = Arg<bool>(*args, "playback");
-          site->playback = playback && *playback;
+          site->playback = site->resolving || (playback && *playback);
 #ifdef _DEBUG
           const bool* test_private = Arg<bool>(*args, "testPrivate");
           site->test_private = test_private && *test_private;
@@ -403,6 +478,13 @@ class SitePlayerHost {
         return;
       }
       if (!page_ || page_->id != *id) return reply->Error("cancelled");
+      if (page_->resolving) {
+        if (method != "resource") return reply->Error("invalid");
+        if (page_->ambiguous) return reply->Error("ambiguous");
+        if (!page_->OnEpisode() || page_->resource.empty())
+          return reply->Success();
+        return reply->Success(EncodableValue(page_->resource));
+      }
       if (method == "bounds") {
         if (!Bounds(*args, &page_->bounds)) return reply->Error("invalid");
         if (page_->controller &&

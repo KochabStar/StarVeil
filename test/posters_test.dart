@@ -14,6 +14,34 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
   }
 
+  testWidgets('海报不叠加播放按钮，单击看详情，长按直接播放', (tester) async {
+    final actions = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 160,
+            child: PosterCard(
+              title: '样本',
+              poster: const Poster(1),
+              subtitle: const Text('测试来源'),
+              badge: '#1',
+              onTap: () => actions.add('详情'),
+              onPlay: () => actions.add('播放'),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
+    expect(find.byType(IconButton), findsNothing);
+    expect(find.text('#1'), findsOneWidget);
+    final poster = find.byType(Poster);
+    await tester.tapAt(tester.getTopRight(poster) + const Offset(-24, 24));
+    await tester.longPress(poster);
+    expect(actions, ['详情', '播放']);
+  });
+
   testWidgets('本地海报不补发图片请求，窗口跨过侧栏阈值时保留搜索和历史入口', (tester) async {
     setupWindow(tester);
     var requests = 0;

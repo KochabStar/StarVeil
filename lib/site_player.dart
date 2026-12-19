@@ -13,38 +13,128 @@ import 'window_frame.dart';
 const _channel = MethodChannel('app.starveil/site_player');
 int _sequence = 0;
 
-// 只在点按切换时查看当前集的可播放视频。原站登录页面不执行此查询。
-// 站内 MSE 使用 blob 时，仅尝试同源页面中唯一的公开 HLS 清单。
-const _currentVideo = r'''(() => {
-  const candidates = new Set();
-  const pages = [document];
-  for (const f of document.querySelectorAll('iframe')) {
-    try { if (f.contentDocument) pages.push(f.contentDocument); } catch (_) {}
-  }
-  for (const page of pages) {
-    const visible = [...page.querySelectorAll('video')].filter(
-      v => v.readyState >= 2 && v.videoWidth && v.getClientRects().length);
-    for (const video of visible) {
-      const raw = video.currentSrc;
-      const sources = raw.startsWith('blob:') ?
-        page.defaultView.performance.getEntriesByType('resource')
-          .filter(e => /\.m3u8$/i.test(e.name)).map(e => e.name) : [raw];
-      for (const address of sources) {
-        try {
-          const u = new URL(address);
-          if (u.origin === location.origin && !u.search && !u.hash &&
-              !u.username && !u.password && /\.(mp4|m3u8|webm|m4v)$/i.test(u.pathname))
-            candidates.add(u.href);
-        } catch (_) {}
+// 与交互网页使用不同的方法。旧版宿主不认识 resolve 时直接失败，不显示网页。
+class NativeMediaResolver {
+  final int _id = ++_sequence;
+  bool _closed = false;
+  Uri? unlisted;
+
+  Future<Uri?> resolve(Source source, Uri page) async {
+    if (_closed ||
+        source.rule?.dynamicMedia != true ||
+        page.scheme != 'https' ||
+        page.host.isEmpty ||
+        page.userInfo.isNotEmpty ||
+        !source.rule!.origins.contains(page.origin)) {
+      return null;
+    }
+    try {
+      await _channel
+          .invokeMethod<void>('resolve', {
+            'id': _id,
+            'profile': siteProfile(source),
+            'url': page.toString(),
+          })
+          .timeout(const Duration(seconds: 5));
+      Uri? previous;
+      for (var i = 0; !_closed && i < 24; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (_closed) return null;
+        final value = await _channel
+            .invokeMethod<Object>('resource', {'id': _id})
+            .timeout(const Duration(seconds: 1));
+        if (_closed) return null;
+        if (value == null) {
+          previous = null;
+          continue;
+        }
+        if (value is! String) return null;
+        final candidate = Uri.tryParse(value);
+        if (candidate == null || !isMediaDomain(candidate)) return null;
+        final target = publicSiteMedia(
+          page,
+          value,
+          mediaOrigin: source.rule!.siteMediaOrigin ?? candidate.origin,
+        );
+        if (target == null) return null;
+        if (target == previous) {
+          if (target.origin == page.origin ||
+              target.origin == source.rule!.siteMediaOrigin) {
+            return target;
+          }
+          // 未声明的域名仅供用户核对，不自动交给原生播放器。
+          unlisted = target;
+          return null;
+        }
+        previous = target;
       }
+    } on Exception {
+      return null;
+    } finally {
+      await close();
+    }
+    return null;
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      await _channel
+          .invokeMethod<void>('close', {'id': _id})
+          .timeout(const Duration(seconds: 1));
+    } on Exception {
+      // 已释放的窗口不再接收方法调用。
     }
   }
-  return candidates.size === 1 ? [...candidates][0] : null;
+}
+
+// 只在点按切换时查看当前集的可播放视频。原站登录页面不执行此查询。
+// 先确认可见播放器唯一，再从它所在的文档读取地址。跨站授权统一由 Dart 检查。
+const _currentVideo = r'''(() => {
+  const visible = element => {
+    const box = element.getBoundingClientRect();
+    const style = element.ownerDocument.defaultView.getComputedStyle(element);
+    return box.width > 0 && box.height > 0 &&
+      style.visibility === 'visible' && style.opacity !== '0';
+  };
+  const pages = [document];
+  for (const f of document.querySelectorAll('iframe')) {
+    try {
+      if (visible(f) && f.contentDocument) pages.push(f.contentDocument);
+    } catch (_) {}
+  }
+  const videos = pages.flatMap(p => [...p.querySelectorAll('video')])
+    .filter(v => visible(v) && !v.error && v.readyState >= 2 && v.videoWidth);
+  if (videos.length !== 1) return null;
+  const video = videos[0];
+  let address = video.currentSrc;
+  if (address.startsWith('blob:')) {
+    const timing = video.ownerDocument.defaultView.performance;
+    const lists = new Set();
+    for (const e of timing.getEntriesByType('resource')) {
+      if (/\.m3u8(?:[?#]|$)/i.test(e.name) &&
+          ['fetch','xmlhttprequest','video'].includes(e.initiatorType))
+        lists.add(e.name);
+    }
+    if (lists.size !== 1) return null;
+    address = [...lists][0];
+  }
+  try {
+    const u = new URL(address);
+    if (u.protocol === 'https:' && !u.username && !u.password &&
+        !/[?#]/.test(u.href) && /\.(mp4|m3u8|webm|m4v)$/i.test(u.pathname))
+      return u.href;
+  } catch (_) {}
+  return null;
 })()''';
 
-Uri? publicSiteMedia(Uri page, String? value) {
+Uri? publicSiteMedia(Uri page, String? value, {String? mediaOrigin}) {
   if (value == null ||
       value.length > 4096 ||
+      page.scheme != 'https' ||
+      page.host.isEmpty ||
+      page.userInfo.isNotEmpty ||
       value.contains(RegExp(r'[\x00-\x20\\]'))) {
     return null;
   }
@@ -55,7 +145,7 @@ Uri? publicSiteMedia(Uri page, String? value) {
       target.userInfo.isNotEmpty ||
       target.hasQuery ||
       target.hasFragment ||
-      target.origin != page.origin ||
+      (target.origin != page.origin && target.origin != mediaOrigin) ||
       target == page ||
       !RegExp(
         r'\.(mp4|m3u8|webm|m4v)$',
@@ -67,12 +157,17 @@ Uri? publicSiteMedia(Uri page, String? value) {
 }
 
 /// 页面地址和结果只在本次交互中使用，登录视图由原生端拒绝查询。
-Future<Uri?> currentSiteMedia(int id, Uri page) async {
+Future<Uri?> currentSiteMedia(int id, Uri page, {String? mediaOrigin}) async {
   final result = await _channel
-      .invokeMethod<String>('video', {'id': id, 'script': _currentVideo})
+      .invokeMethod<Object>('video', {'id': id, 'script': _currentVideo})
       .timeout(const Duration(seconds: 4));
-  final value = result == null ? null : jsonDecode(result);
-  return publicSiteMedia(page, value is String ? value : null);
+  if (result is! String || result.length >= 8192) return null;
+  final value = jsonDecode(result);
+  return publicSiteMedia(
+    page,
+    value is String ? value : null,
+    mediaOrigin: mediaOrigin,
+  );
 }
 
 // 来源标识和首页来源同时参与分区，修改域名后不沿用旧站点的身份。
@@ -127,6 +222,7 @@ class SitePlayer extends StatefulWidget {
     super.key,
     this.playback = false,
     this.onChooseLine,
+    this.onOpenBrowser,
     this.routeName,
     this.onTestReady,
   });
@@ -135,6 +231,7 @@ class SitePlayer extends StatefulWidget {
   final Uri uri;
   final bool playback;
   final VoidCallback? onChooseLine;
+  final VoidCallback? onOpenBrowser;
   final String? routeName;
   @visibleForTesting
   final ValueChanged<int>? onTestReady;
@@ -162,7 +259,7 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
   }
 
   void check() {
-    if (valid || closed) return;
+    if (widget.lib.current(widget.source) && !widget.lib.private) return;
     close();
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.pop(context);
@@ -229,9 +326,13 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
         setState(() => ready = true);
         if (kDebugMode) widget.onTestReady?.call(id);
       }
-    } on Exception {
+    } on Exception catch (e) {
       if (mounted && valid && request == id) {
-        fail('无法打开独立网页，请更新系统 WebView 或改用系统浏览器');
+        fail(
+          e is PlatformException && e.code == 'unsupported'
+              ? '当前 WebView 不支持独立网页环境或数据清理，请更新系统 WebView'
+              : '无法打开独立网页，请更新系统 WebView 或改用系统浏览器',
+        );
       }
     }
   }
@@ -245,7 +346,11 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
     });
     Uri? target;
     try {
-      target = await currentSiteMedia(id, widget.uri);
+      target = await currentSiteMedia(
+        id,
+        widget.uri,
+        mediaOrigin: widget.source.rule?.siteMediaOrigin,
+      );
     } on Exception {
       target = null;
     }
@@ -256,14 +361,17 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
     }
     setState(() {
       switching = false;
-      status = '未找到唯一的公开同源视频，请在网页中继续播放';
+      status = '未找到唯一且符合来源限制的视频，请在网页中继续播放';
     });
   }
 
   Future<void> control(String method) async {
     final request = id;
     try {
-      final ok = await send<bool>(method);
+      final ok = await send<Object>(method).timeout(const Duration(seconds: 4));
+      if (ok is! bool || (method == 'reload' && !ok)) {
+        throw const FormatException();
+      }
       if (mounted &&
           valid &&
           request == id &&
@@ -304,22 +412,27 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
           icon: const Icon(Icons.close),
           onPressed: () => Navigator.pop(context),
         ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.playback ? widget.routeName ?? '站内播放' : '站内登录与验证',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 16),
-            ),
-            Text(
-              widget.uri.authority,
-              style: const TextStyle(fontSize: 12),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+        title: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 2,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.playback ? widget.routeName ?? '站内播放' : '站内登录与验证',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16, height: 1.25),
+              ),
+              if (MediaQuery.textScalerOf(context).scale(16) <= 22)
+                Text(
+                  widget.uri.authority,
+                  style: const TextStyle(fontSize: 12, height: 1.25),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
         ),
         actions: [
           if (widget.onChooseLine != null)
@@ -344,12 +457,16 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
           IconButton(
             tooltip: '网页后退',
             icon: const Icon(Icons.arrow_back),
-            onPressed: ready && !closed ? () => control('back') : null,
+            onPressed: ready && !closed && !switching
+                ? () => control('back')
+                : null,
           ),
           IconButton(
             tooltip: '刷新网页',
             icon: const Icon(Icons.refresh),
-            onPressed: ready && !closed ? () => control('reload') : null,
+            onPressed: ready && !closed && !switching
+                ? () => control('reload')
+                : null,
           ),
         ],
         bottom: status == null || closed
@@ -372,7 +489,7 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
       body: SafeArea(
         child: error != null
             ? Center(
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(24),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -383,6 +500,11 @@ class _SitePlayerState extends State<SitePlayer> with WidgetsBindingObserver {
                         onPressed: reopen,
                         child: const Text('重新打开'),
                       ),
+                      if (widget.onOpenBrowser case final open?) ...[
+                        const SizedBox(height: 12),
+                        const Text('系统浏览器会打开原始页面，可能保存访问记录。'),
+                        TextButton(onPressed: open, child: const Text('打开浏览器')),
+                      ],
                     ],
                   ),
                 ),

@@ -70,12 +70,14 @@ class PosterCard extends StatelessWidget {
     required this.poster,
     required this.subtitle,
     required this.onTap,
+    this.onPlay,
     this.badge,
   });
   final String title;
   final Poster poster;
   final Widget subtitle;
   final VoidCallback onTap;
+  final VoidCallback? onPlay;
   final String? badge;
 
   @override
@@ -85,6 +87,7 @@ class PosterCard extends StatelessWidget {
     borderRadius: BorderRadius.circular(12),
     child: InkWell(
       onTap: onTap,
+      onLongPress: onPlay,
       child: Stack(
         children: [
           Column(

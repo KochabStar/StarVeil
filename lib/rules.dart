@@ -47,12 +47,34 @@ class UnresolvedVideoPage extends FormatException {
   }
 }
 
+bool isMediaDomain(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.port == 443 &&
+    uri.host.length <= 253 &&
+    !uri.host.endsWith('.local') &&
+    !uri.host.endsWith('.localhost') &&
+    RegExp(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
+        .hasMatch(uri.host);
+
 class CatalogRule {
   CatalogRule(this.data) {
     if (data['deprecated'] == true) throw const FormatException('规则已由作者停用');
     if (data.containsKey('preferSitePlayer') &&
         data['preferSitePlayer'] is! bool) {
       throw const FormatException('preferSitePlayer 需要布尔值');
+    }
+    if (data.containsKey('siteMediaOrigin')) {
+      final raw = requiredText(data, 'siteMediaOrigin');
+      final origin = https(raw);
+      if (data['directMedia'] == true ||
+          playApi != null ||
+          !isMediaDomain(origin) ||
+          !{origin.origin, '${origin.origin}/'}.contains(raw.toLowerCase())) {
+        throw const FormatException('siteMediaOrigin 仅接受静态播放页的固定 HTTPS 媒体域名');
+      }
+      siteMediaOrigin = origin.origin;
+    } else {
+      siteMediaOrigin = null;
     }
     if (data['antiCrawlerConfig']?['enabled'] == true) {
       throw const FormatException('暂不支持需要网页验证的规则');
@@ -176,6 +198,12 @@ class CatalogRule {
   String? get frameSelector => (data['playFrameSelector'] as String?)?.trim();
   // 单独约束内嵌页，不能扩大搜索、选集或普通播放页的访问范围。
   late final String? frameOrigin;
+  // 仅限媒体地址，不加入页面请求的 origins。
+  late final String? siteMediaOrigin;
+  bool get dynamicMedia =>
+      data['preferSitePlayer'] == true &&
+      offersWebView &&
+      frameSelector == null;
   late final Json searchConfig = searchMode == 'api'
       ? data['searchApiConfig'] as Json
       : data;
@@ -637,6 +665,9 @@ class CatalogRule {
     var value = first(playSelector, playAttribute);
     if (value.isEmpty && data['playSelector'] == null) {
       value = first('video[data-src], video source[data-src]', 'data-src');
+      if (value.isEmpty && dynamicMedia) {
+        value = _playerConfig(uri, doc) ?? '';
+      }
     }
     trace?.call('playSelector', value.isEmpty ? 0 : 1);
     if (value.isEmpty) {
@@ -678,6 +709,43 @@ class CatalogRule {
       value = _mediaField(value, path, 'playJsonPath', trace);
     }
     return _mediaAddress(uri, value);
+  }
+
+  // 仅识别当前播放器的明文配置，不执行脚本，也不读取预告和下一集地址。
+  String? _playerConfig(Uri page, DocumentQuery doc) {
+    final urls = <String>{};
+    final assignment = RegExp(
+      r'^(?:(?:var|let|const)\s+|window\.)?player_aaaa\s*=\s*(\{.*\})\s*;?$',
+      dotAll: true,
+    );
+    for (final node in doc.select(doc.root, 'script:not([src])')) {
+      final text = doc.field(node, '.').trim();
+      if (text.length > 65536) continue;
+      final match = assignment.firstMatch(text);
+      if (match == null) continue;
+      try {
+        final config = jsonDecode(match[1]!);
+        if (config is! Json ||
+            !const {null, 0, '0'}.contains(config['encrypt']) ||
+            config['url'] is! String) {
+          continue;
+        }
+        final target = _mediaAddress(page, config['url']);
+        if ((target.origin == page.origin ||
+                target.origin == siteMediaOrigin) &&
+            !target.hasQuery &&
+            !target.hasFragment &&
+            RegExp(
+              r'\.(mp4|m3u8|webm|m4v)$',
+              caseSensitive: false,
+            ).hasMatch(target.path)) {
+          urls.add(target.toString());
+        }
+      } on FormatException {
+        // 非 JSON 赋值继续走原有解析流程。
+      }
+    }
+    return urls.length == 1 ? urls.single : null;
   }
 
   String _mediaField(String body, String path, String field, RuleTrace? trace) {

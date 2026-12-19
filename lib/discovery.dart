@@ -16,11 +16,13 @@ class DiscoveryPage extends StatefulWidget {
     this.onOpen, {
     super.key,
     this.query = '',
+    this.onPlay,
   });
   final Library lib;
   final BrowseTab initial;
   final String query;
   final ValueChanged<Subject> onOpen;
+  final ValueChanged<Subject>? onPlay;
   @override
   State<DiscoveryPage> createState() => _DiscoveryPageState();
 }
@@ -132,6 +134,11 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                       ? '#${s.rank}'
                       : null,
                   onTap: () => widget.onOpen(s),
+                  onPlay:
+                      widget.onPlay != null &&
+                          (available || widget.lib.searchable.isNotEmpty)
+                      ? () => widget.onPlay!(s)
+                      : null,
                   subtitle: Wrap(
                     spacing: 5,
                     children: [
@@ -309,7 +316,15 @@ class _TabButton extends StatelessWidget {
 }
 
 class EpisodeLookup extends StatefulWidget {
-  const EpisodeLookup(this.lib, this.work, {super.key});
+  const EpisodeLookup(
+    this.lib,
+    this.work, {
+    super.key,
+    required this.onPlay,
+    this.autoSearch = false,
+  });
+  final VoidCallback onPlay;
+  final bool autoSearch;
   final Library lib;
   final Binding work;
   @override
@@ -320,6 +335,12 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
   bool busy = false;
   String? feedback;
   final pending = <Binding>[];
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoSearch) search();
+  }
+
   Future<void> link(Binding entry) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -335,7 +356,7 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: const Text('关联并加载'),
+            child: const Text('关联并播放'),
           ),
         ],
       ),
@@ -349,9 +370,11 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
       feedback = loaded ? '已关联并加载分集' : '未能解析分集，没有建立关联';
       if (loaded) pending.remove(entry);
     });
+    if (loaded) widget.onPlay();
   }
 
   Future<void> search() async {
+    if (busy) return;
     setState(() {
       busy = true;
       feedback = null;
@@ -371,6 +394,7 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
         feedback = '$feedback · ${result.failures} 个来源连接失败';
       }
     });
+    if (result.matched > 0) widget.onPlay();
   }
 
   @override
@@ -382,7 +406,7 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
         OutlinedButton.icon(
           onPressed: busy ? null : search,
           icon: const Icon(Icons.manage_search),
-          label: Text(busy ? '正在查找…' : '查找播放来源'),
+          label: Text(busy ? '正在查找…' : '查找来源并播放'),
         ),
         const SizedBox(height: 6),
         Text(
@@ -407,7 +431,11 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
               child: const Text('解除关联'),
             ),
           ),
-        if (!busy && pending.isNotEmpty) ...[
+        if (!busy &&
+            pending.isNotEmpty &&
+            widget.lib
+                .episodes(widget.work)
+                .every((ep) => ep.lines.isEmpty)) ...[
           const Section('未标注 Bangumi ID · 请核对'),
           for (final b in pending)
             ListTile(
