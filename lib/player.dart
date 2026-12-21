@@ -25,10 +25,17 @@ import 'video_page.dart';
 import 'window_frame.dart';
 
 class PlayerPage extends StatefulWidget {
-  const PlayerPage(this.lib, this.episode, {super.key, this.fromSite});
+  const PlayerPage(
+    this.lib,
+    this.episode, {
+    super.key,
+    this.fromSite,
+    this.resolvedSite,
+  });
   final Library lib;
   final Episode episode;
   final ({Binding line, Uri media})? fromSite;
+  final ({Binding line, ResolvedMedia media})? resolvedSite;
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
@@ -49,7 +56,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   String? ruleFailure;
   Source? site;
   NativeMediaResolver? resolving;
-  Uri? unlisted;
   ({UnresolvedVideoPage page, Binding line})? webPage;
   int session = 0;
   final attempted = <String>{};
@@ -235,10 +241,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     episodes = lib.episodes(episode.info);
     timer = Timer.periodic(const Duration(seconds: 10), (_) => save());
-    start(episode, fromSite: widget.fromSite);
+    start(
+      episode,
+      fromSite: widget.fromSite,
+      resolvedSite: widget.resolvedSite,
+    );
   }
 
-  void start(Episode ep, {({Binding line, Uri media})? fromSite}) {
+  void start(
+    Episode ep, {
+    ({Binding line, Uri media})? fromSite,
+    ({Binding line, ResolvedMedia media})? resolvedSite,
+  }) {
     episode = ep;
     options = lib.optionsFor(ep.info.group);
     triedPreload = false;
@@ -256,6 +270,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     total = previous?.duration ?? Duration.zero;
     line = previous?.line;
     done = false;
+    if (resolvedSite != null &&
+        ep.lines.contains(resolvedSite.line) &&
+        (line == null || resolvedSite.line.sameCut(line!))) {
+      load(resolvedSite.line, position, resolved: resolvedSite.media);
+      return;
+    }
     if (fromSite != null &&
         ep.lines.contains(fromSite.line) &&
         (line == null || fromSite.line.sameCut(line!))) {
@@ -311,10 +331,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (active != null) unawaited(active.close());
   }
 
-  Future<String> nativeAddress(Binding b, int token) async {
+  Future<ResolvedMedia> nativeMedia(Binding b, int token) async {
     final source = site;
     try {
-      return await lib.address(b);
+      final address = await lib.address(b);
+      final parsed = Uri.tryParse(address);
+      if (parsed != null &&
+          const {'http', 'https', 'file'}.contains(parsed.scheme)) {
+        return ResolvedMedia(parsed);
+      }
+      return ResolvedMedia(Uri.file(address));
     } on FormatException catch (error) {
       if (error is RuleAccessException ||
           source == null ||
@@ -337,20 +363,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
       lib.addListener(watch);
       try {
-        final address = await request.resolve(source, page);
+        final media = await request.resolve(source, page);
         if (!mounted ||
             token != session ||
             resolving != request ||
             !foreground ||
             lib.private ||
-            !lib.current(source)) {
+            !lib.current(source) ||
+            media == null) {
           rethrow;
         }
-        if (address == null) {
-          unlisted = request.unlisted;
-          rethrow;
-        }
-        return address.toString();
+        return media;
       } finally {
         lib.removeListener(watch);
         if (mounted && resolving == request) setState(() => resolving = null);
@@ -411,12 +434,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     await load(selected, position, webAddress: address.toString());
   }
 
-  Future<void> load(Binding b, Duration from, {String? webAddress}) async {
+  Future<void> load(
+    Binding b,
+    Duration from, {
+    String? webAddress,
+    ResolvedMedia? resolved,
+  }) async {
     release();
-    unlisted = null;
     final token = session;
     ruleFailure = null;
-    if (attempted.isEmpty || webAddress != null) webPage = null;
+    if (attempted.isEmpty || webAddress != null || resolved != null) {
+      webPage = null;
+    }
     attempted.add(b.key);
     line = b;
     site = lib.sources[b.source];
@@ -452,7 +481,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         : videoController(p, hardwareDecode: lib.hardwareDecode);
     controller = video;
     setState(() {});
-    timeout = Timer(const Duration(seconds: 20), () => failure(token));
     subscriptions.add(
       p.stream.error.listen((_) {
         if (!ready || !p.state.playing) failure(token);
@@ -495,9 +523,32 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     try {
       if (!reuse) {
-        final address = webAddress ?? await nativeAddress(b, token);
+        final media = resolved ??
+            (webAddress != null
+                ? ResolvedMedia(Uri.parse(webAddress))
+                : await nativeMedia(b, token));
         if (!mounted || session != token) return;
-        await p.open(Media(address), play: false);
+        timeout = Timer(const Duration(seconds: 20), () => failure(token));
+        if (media.isHls && p.platform is NativePlayer) {
+          final native = p.platform as NativePlayer;
+          try {
+            await native.waitForPlayerInitialization;
+            if (!mounted || session != token) return;
+            await native.setProperty('demuxer-lavf-format', 'hls');
+            await native.setProperty('demuxer-lavf-o', 'allowed_extensions=ALL');
+          } catch (_) {
+            // 部分平台或测试环境可能不支持自定义 demuxer 属性。
+          }
+        }
+        await p.open(
+          Media(
+            media.uri.toString(),
+            httpHeaders: media.headers.isEmpty ? null : media.headers,
+          ),
+          play: false,
+        );
+      } else {
+        timeout = Timer(const Duration(seconds: 20), () => failure(token));
       }
       if (!mounted || session != token) return;
       if (p.state.duration == Duration.zero) {
@@ -549,15 +600,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
     } on FormatException catch (e) {
       if (mounted && token == session) {
-        if (unlisted != null) {
-          release();
-          setState(() {
-            failed = true;
-            webPage = null;
-            ruleFailure = '发现未在规则中声明的媒体域名，请核对后播放';
-          });
-          return;
-        }
         ruleFailure = e.message;
         if (e is UnresolvedVideoPage &&
             (Platform.isWindows || Platform.isAndroid)) {
@@ -584,12 +626,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
     if (!foreground) {
-      if (unlisted != null) {
-        setState(() {
-          unlisted = null;
-          ruleFailure = '已暂停解析，请重试';
-        });
-      }
       if (resolving != null) {
         release();
         setState(() {
@@ -985,9 +1021,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             Center(
               child: failed
                   ? Text(
-                      unlisted != null
-                          ? '$ruleFailure\n${unlisted!.host}'
-                          : '${ruleFailure ?? '当前版本无法播放'}\n已保留 ${clock(position)}，请重试或选择其他线路',
+                      '${ruleFailure ?? '当前版本无法播放'}\n已保留 ${clock(position)}，请重试或选择其他线路',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white),
                     )
@@ -1127,20 +1161,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (failed && unlisted != null && site != null && line != null)
-              FilledButton.icon(
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('仅本次使用此域名播放'),
-                onPressed: () {
-                  if (unlisted == null ||
-                      !lib.current(site!) ||
-                      lib.private ||
-                      !foreground) {
-                    return;
-                  }
-                  load(line!, position, webAddress: unlisted!.toString());
-                },
-              ),
             if (failed)
               FilledButton(
                 onPressed: () {

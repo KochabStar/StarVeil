@@ -6,6 +6,11 @@
 #include <shlobj.h>
 #include <wrl.h>
 
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <cwctype>
 #include <string>
 #include <utility>
 #include <vector>
@@ -129,64 +134,244 @@ bool Configure(ICoreWebView2* site, const std::wstring& origin,
              &token));
 }
 
+std::string AsciiHeader(ICoreWebView2HttpRequestHeaders* headers,
+                        const wchar_t* name, size_t limit) {
+  if (!headers) return {};
+  LPWSTR raw = nullptr;
+  if (FAILED(headers->GetHeader(name, &raw)) || !raw) return {};
+  std::wstring wide(raw);
+  CoTaskMemFree(raw);
+  if (wide.empty() || wide.size() > limit) return {};
+  std::string out;
+  out.reserve(wide.size());
+  for (wchar_t c : wide) {
+    if (c < 32 || c > 126) return {};
+    out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+bool EndsWithNoCase(const std::wstring& text, const wchar_t* suffix) {
+  const size_t n = wcslen(suffix);
+  return text.size() >= n &&
+         _wcsicmp(text.c_str() + text.size() - n, suffix) == 0;
+}
+
+bool ContainsNoCase(const std::wstring& text, const wchar_t* needle) {
+  std::wstring lower;
+  lower.reserve(text.size());
+  for (wchar_t c : text) lower.push_back(static_cast<wchar_t>(towlower(c)));
+  return lower.find(needle) != std::wstring::npos;
+}
+
+bool IsAdMedia(const std::wstring& address) {
+  return ContainsNoCase(address, L"googleads") ||
+         ContainsNoCase(address, L"googlesyndication") ||
+         ContainsNoCase(address, L"adtrafficquality") ||
+         ContainsNoCase(address, L"doubleclick");
+}
+
+bool HasM3uPrefix(const char* data, size_t size) {
+  size_t i = 0;
+  if (size >= 3 && static_cast<unsigned char>(data[0]) == 0xEF &&
+      static_cast<unsigned char>(data[1]) == 0xBB &&
+      static_cast<unsigned char>(data[2]) == 0xBF) {
+    i = 3;
+  }
+  while (i < size && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' ||
+                      data[i] == '\n')) {
+    i++;
+  }
+  constexpr char kHeader[] = "#EXTM3U";
+  constexpr size_t kLen = sizeof(kHeader) - 1;
+  return size >= i + kLen && std::memcmp(data + i, kHeader, kLen) == 0;
+}
+
+uint64_t ParseTotalSize(ICoreWebView2HttpResponseHeaders* headers) {
+  LPWSTR raw = nullptr;
+  if (SUCCEEDED(headers->GetHeader(L"Content-Range", &raw)) && raw) {
+    std::wstring range(raw);
+    CoTaskMemFree(raw);
+    const size_t slash = range.rfind(L'/');
+    if (slash != std::wstring::npos && slash + 1 < range.size()) {
+      return wcstoull(range.c_str() + slash + 1, nullptr, 10);
+    }
+  }
+  raw = nullptr;
+  if (SUCCEEDED(headers->GetHeader(L"Content-Length", &raw)) && raw) {
+    uint64_t value = wcstoull(raw, nullptr, 10);
+    CoTaskMemFree(raw);
+    return value;
+  }
+  return 0;
+}
+
 struct Site : std::enable_shared_from_this<Site> {
   int32_t id = 0;
   RECT bounds{};
   HWND parent = nullptr;
+  HWND host = nullptr;
   std::wstring profile;
   std::wstring url;
   bool playback = false;
   bool resolving = false;
   std::string resource;
-  bool ambiguous = false;
+  std::string resource_format;
+  std::string resource_referer;
+  std::string resource_ua;
 
-  // Observe only successful video responses in the temporary player. Do not
-  // read bodies, cookies, request headers or URLs with credentials/parameters.
+  void Accept(const std::string& value, const char* format,
+              const std::string& referer, const std::string& ua) {
+    if (!resource.empty() || value.empty()) return;
+    resource = value;
+    resource_format = format;
+    resource_referer = referer;
+    resource_ua = ua;
+  }
+
+  // Observe successful media responses in the temporary InPrivate resolver.
+  // Never read cookies or authorization headers; playlist checks read at most
+  // the first 64 bytes to detect #EXTM3U.
   void Observe(ICoreWebView2WebResourceResponseReceivedEventArgs* args) {
+    if (!resource.empty()) return;
     ComPtr<ICoreWebView2WebResourceRequest> request;
     ComPtr<ICoreWebView2WebResourceResponseView> response;
     ComPtr<ICoreWebView2HttpResponseHeaders> headers;
     int status = 0;
-    if (ambiguous || FAILED(args->get_Response(&response)) || !response ||
+    if (FAILED(args->get_Response(&response)) || !response ||
         FAILED(response->get_StatusCode(&status)) ||
         (status != 200 && status != 206) ||
         FAILED(response->get_Headers(&headers)) || !headers)
       return;
+    if (FAILED(args->get_Request(&request)) || !request) return;
     LPWSTR raw = nullptr;
-    if (FAILED(headers->GetHeader(L"Content-Type", &raw)) || !raw) return;
-    std::wstring type(raw);
-    CoTaskMemFree(raw);
-    type = type.substr(0, type.find(L';'));
-    if (_wcsicmp(type.c_str(), L"video/mp4") &&
-        _wcsicmp(type.c_str(), L"video/webm") &&
-        _wcsicmp(type.c_str(), L"application/vnd.apple.mpegurl") &&
-        _wcsicmp(type.c_str(), L"application/x-mpegurl") &&
-        _wcsicmp(type.c_str(), L"audio/mpegurl") &&
-        _wcsicmp(type.c_str(), L"application/octet-stream"))
-      return;
-    raw = nullptr;
-    if (FAILED(args->get_Request(&request)) || !request ||
-        FAILED(request->get_Uri(&raw)) || !raw)
-      return;
+    if (FAILED(request->get_Uri(&raw)) || !raw) return;
     std::wstring address(raw);
     CoTaskMemFree(raw);
-    if (address.size() > 4096 || address.rfind(L"https://", 0) != 0 ||
-        address.find_first_of(L"?#") != std::wstring::npos ||
-        Origin(address).empty())
-      return;
-    const auto dot = address.find_last_of(L'.');
-    if (dot == std::wstring::npos) return;
-    const wchar_t* suffix = address.c_str() + dot;
-    if (_wcsicmp(suffix, L".m3u8") && _wcsicmp(suffix, L".mp4") &&
-        _wcsicmp(suffix, L".webm") && _wcsicmp(suffix, L".m4v"))
+    if (address.size() > 4096 || address.find(L'#') != std::wstring::npos ||
+        Origin(address).empty() || IsAdMedia(address))
       return;
     std::string value;
+    value.reserve(address.size());
     for (wchar_t c : address) {
       if (c < 33 || c > 126) return;
       value.push_back(static_cast<char>(c));
     }
-    if (resource.empty()) resource = value;
-    if (resource != value) ambiguous = true;
+
+    raw = nullptr;
+    std::wstring type;
+    if (SUCCEEDED(headers->GetHeader(L"Content-Type", &raw)) && raw) {
+      type.assign(raw);
+      CoTaskMemFree(raw);
+      type = type.substr(0, type.find(L';'));
+      while (!type.empty() && (type.back() == L' ' || type.back() == L'\t'))
+        type.pop_back();
+    }
+
+    ComPtr<ICoreWebView2HttpRequestHeaders> req_headers;
+    std::string referer;
+    std::string ua;
+    if (SUCCEEDED(request->get_Headers(&req_headers)) && req_headers) {
+      const auto ref = AsciiHeader(req_headers.Get(), L"Referer", 2048);
+      if (!ref.empty() &&
+          !Origin(std::wstring(ref.begin(), ref.end())).empty()) {
+        referer = ref;
+      }
+      ua = AsciiHeader(req_headers.Get(), L"User-Agent", 512);
+    }
+
+    const size_t qpos = address.find(L'?');
+    const std::wstring base =
+        qpos == std::wstring::npos ? address : address.substr(0, qpos);
+
+    const bool is_hls_ct =
+        !type.empty() &&
+        (!_wcsicmp(type.c_str(), L"application/vnd.apple.mpegurl") ||
+         !_wcsicmp(type.c_str(), L"application/x-mpegurl") ||
+         !_wcsicmp(type.c_str(), L"application/mpegurl") ||
+         !_wcsicmp(type.c_str(), L"audio/mpegurl") ||
+         !_wcsicmp(type.c_str(), L"audio/x-mpegurl"));
+    const bool is_video_ct =
+        !type.empty() &&
+        (!_wcsicmp(type.c_str(), L"video/mp4") ||
+         !_wcsicmp(type.c_str(), L"video/webm") ||
+         !_wcsicmp(type.c_str(), L"video/x-matroska") ||
+         !_wcsicmp(type.c_str(), L"video/x-flv"));
+    const bool is_octet =
+        !type.empty() && !_wcsicmp(type.c_str(), L"application/octet-stream");
+    const bool is_m3u8_ext = EndsWithNoCase(base, L".m3u8");
+    const bool is_video_ext = EndsWithNoCase(base, L".mp4") ||
+                              EndsWithNoCase(base, L".webm") ||
+                              EndsWithNoCase(base, L".m4v");
+    const bool is_non_media_ct =
+        !type.empty() &&
+        (!_wcsicmp(type.c_str(), L"text/html") ||
+         !_wcsicmp(type.c_str(), L"text/css") ||
+         !_wcsicmp(type.c_str(), L"application/javascript") ||
+         !_wcsicmp(type.c_str(), L"text/javascript") ||
+         _wcsnicmp(type.c_str(), L"image/", 6) == 0 ||
+         _wcsnicmp(type.c_str(), L"font/", 5) == 0);
+
+    if (is_hls_ct || (is_m3u8_ext && !is_non_media_ct)) {
+      Accept(value, "hls", referer, ua);
+      return;
+    }
+    const uint64_t total_size = ParseTotalSize(headers.Get());
+    if (is_video_ct || (is_video_ext && (type.empty() || is_octet))) {
+      if (status == 206 || total_size == 0 || total_size >= 65536) {
+        Accept(value, "video", referer, ua);
+        return;
+      }
+    }
+    const bool is_static_asset =
+        EndsWithNoCase(base, L".js") || EndsWithNoCase(base, L".css") ||
+        EndsWithNoCase(base, L".html") || EndsWithNoCase(base, L".htm") ||
+        EndsWithNoCase(base, L".png") || EndsWithNoCase(base, L".jpg") ||
+        EndsWithNoCase(base, L".jpeg") || EndsWithNoCase(base, L".gif") ||
+        EndsWithNoCase(base, L".svg") || EndsWithNoCase(base, L".webp") ||
+        EndsWithNoCase(base, L".ico") || EndsWithNoCase(base, L".woff") ||
+        EndsWithNoCase(base, L".woff2") || EndsWithNoCase(base, L".wasm") ||
+        EndsWithNoCase(base, L".ts");
+    if (status == 206 && is_octet && total_size >= 1000000 &&
+        !is_static_asset) {
+      Accept(value, "video", referer, ua);
+      return;
+    }
+
+    const bool is_non_playlist_asset =
+        EndsWithNoCase(base, L".js") || EndsWithNoCase(base, L".css") ||
+        EndsWithNoCase(base, L".html") || EndsWithNoCase(base, L".htm") ||
+        EndsWithNoCase(base, L".woff") || EndsWithNoCase(base, L".woff2") ||
+        EndsWithNoCase(base, L".wasm") || EndsWithNoCase(base, L".ts") ||
+        EndsWithNoCase(base, L".mp4") || EndsWithNoCase(base, L".webm");
+    // Check disguised #EXTM3U playlists (GET only, <= 2 MiB, prefix-only read).
+    LPWSTR method_raw = nullptr;
+    const bool is_get = SUCCEEDED(request->get_Method(&method_raw)) &&
+                        method_raw && _wcsicmp(method_raw, L"GET") == 0;
+    CoTaskMemFree(method_raw);
+    const bool maybe_playlist_ct =
+        type.empty() || is_octet || !_wcsicmp(type.c_str(), L"text/plain") ||
+        !_wcsicmp(type.c_str(), L"application/json");
+    if (status == 200 && is_get && maybe_playlist_ct &&
+        !is_non_playlist_asset &&
+        (total_size == 0 || total_size <= 2 * 1024 * 1024)) {
+      response->GetContent(
+          Callback<ICoreWebView2WebResourceResponseViewGetContentCompletedHandler>(
+              [weak = weak_from_this(), value, referer, ua](
+                  HRESULT hr, IStream* content) -> HRESULT {
+                auto site = weak.lock();
+                if (!site || !site->resource.empty() || FAILED(hr) || !content)
+                  return S_OK;
+                char buf[64]{};
+                ULONG read = 0;
+                if (SUCCEEDED(content->Read(buf, sizeof(buf), &read)) &&
+                    read >= 7 && HasM3uPrefix(buf, read)) {
+                  site->Accept(value, "hls", referer, ua);
+                }
+                return S_OK;
+              })
+              .Get());
+    }
   }
 
   bool WatchMedia() {
@@ -259,14 +444,17 @@ struct Site : std::enable_shared_from_this<Site> {
 
   ~Site() {
     if (controller) controller->Close();
+    if (host) DestroyWindow(host);
     if (pending) pending->Error("cancelled");
     if (reading) reading->Success();
   }
 
   bool OnEpisode() const {
     LPWSTR current = nullptr;
-    bool match = playback && view && SUCCEEDED(view->get_Source(&current)) &&
-                 current && url == current;
+    bool match = false;
+    if (playback && view && SUCCEEDED(view->get_Source(&current)) && current) {
+      match = resolving ? Origin(current) == Origin(url) : url == current;
+    }
     CoTaskMemFree(current);
     return match;
   }
@@ -361,16 +549,29 @@ struct Site : std::enable_shared_from_this<Site> {
           &token);
     }
 #endif
-    if (!Configure(view.Get(), Origin(url), resolving ? url : L"") ||
+    if (!Configure(view.Get(), Origin(url), L"") ||
         (resolving && !WatchMedia()) ||
         FAILED(controller->put_Bounds(bounds)) ||
         FAILED(view->Navigate(url.c_str())) ||
-        (!resolving && FAILED(controller->put_IsVisible(TRUE))))
+        FAILED(controller->put_IsVisible(TRUE)))
       return Finish(false);
     Finish(true);
   }
 
   void Start() {
+    if (resolving) {
+      // Invisible click-through tool window so Chromium renders active iframes
+      // without showing UI or stealing focus.
+      host = CreateWindowExW(
+          WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED |
+              WS_EX_TRANSPARENT,
+          L"STATIC", L"", WS_POPUP, 0, 0, bounds.right - bounds.left,
+          bounds.bottom - bounds.top, parent, nullptr, GetModuleHandleW(nullptr),
+          nullptr);
+      if (!host) return Finish(false);
+      SetLayeredWindowAttributes(host, 0, 0, LWA_ALPHA);
+      ShowWindow(host, SW_SHOWNOACTIVATE);
+    }
     PWSTR folder = nullptr;
     if (FAILED(
             SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder)))
@@ -412,7 +613,8 @@ struct Site : std::enable_shared_from_this<Site> {
                    FAILED(options->put_IsInPrivateModeEnabled(TRUE))) ||
 #endif
                   FAILED(modern->CreateCoreWebView2ControllerWithOptions(
-                      page->parent, options.Get(), ready.Get())))
+                      page->host ? page->host : page->parent, options.Get(),
+                      ready.Get())))
                 page->Finish(false);
               return S_OK;
             });
@@ -480,10 +682,20 @@ class SitePlayerHost {
       if (!page_ || page_->id != *id) return reply->Error("cancelled");
       if (page_->resolving) {
         if (method != "resource") return reply->Error("invalid");
-        if (page_->ambiguous) return reply->Error("ambiguous");
         if (!page_->OnEpisode() || page_->resource.empty())
           return reply->Success();
-        return reply->Success(EncodableValue(page_->resource));
+        EncodableMap data;
+        data[EncodableValue("url")] = EncodableValue(page_->resource);
+        data[EncodableValue("format")] = EncodableValue(page_->resource_format);
+        if (!page_->resource_referer.empty()) {
+          data[EncodableValue("referer")] =
+              EncodableValue(page_->resource_referer);
+        }
+        if (!page_->resource_ua.empty()) {
+          data[EncodableValue("userAgent")] =
+              EncodableValue(page_->resource_ua);
+        }
+        return reply->Success(EncodableValue(data));
       }
       if (method == "bounds") {
         if (!Bounds(*args, &page_->bounds)) return reply->Error("invalid");

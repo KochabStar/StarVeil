@@ -21,6 +21,7 @@ const _folder = String.fromEnvironment('SITE_RULES');
 const _sample = String.fromEnvironment('SITE_SAMPLE');
 const _minPlaying = int.fromEnvironment('SITE_MIN_PLAYING');
 const _minNative = int.fromEnvironment('SITE_MIN_NATIVE');
+const _mode = String.fromEnvironment('SITE_MODE');
 
 // 临时浏览器只记录播放器阶段和画面状态，不保存账号、网址、脚本或视频帧。
 const _status = r'''(() => {
@@ -240,7 +241,127 @@ void main() {
         !Platform.isWindows ||
         !kDebugMode ||
         _folder.isEmpty ||
-        _sample.isEmpty,
+        _sample.isEmpty ||
+        _mode == 'native',
+    timeout: const Timeout(Duration(minutes: 12)),
+  );
+
+  testWidgets(
+    '显式指定 SITE_MODE=native 时联网验证默认内置播放解析与解码',
+    (tester) async {
+      final names = const String.fromEnvironment('SITE_NAMES')
+          .split(',')
+          .map((s) => s.trim())
+          .toSet();
+      expect(names, isNot(contains('')));
+      expect(_minNative, inInclusiveRange(0, names.length));
+      MediaKit.ensureInitialized();
+      final files =
+          Directory(_folder)
+              .listSync()
+              .whereType<File>()
+              .where((f) => f.path.endsWith('.json'))
+              .toList()
+            ..sort((a, b) => a.path.compareTo(b.path));
+      var checked = 0;
+      var native = 0;
+      for (final file in files) {
+        final raw = Source.parse(file.readAsStringSync());
+        if (!names.contains(raw.name)) continue;
+        checked++;
+        final s = raw.rule?.dynamicMedia == true
+            ? raw
+            : Source.parse(jsonEncode({...raw.data, 'preferSitePlayer': true}));
+        final lib = Library(sqlite3.openInMemory())..install(s);
+        var stage = 'search';
+        try {
+          final hits = await s.lookup(_sample);
+          final matched = hits.where((e) => e.title.contains(_sample));
+          if (matched.isEmpty) {
+            debugPrint('native-check: ${s.name} search no-match');
+            continue;
+          }
+          final work =
+              matched.where((e) => e.title == _sample).firstOrNull ??
+              matched.first;
+          stage = 'episodes';
+          final lines = await s.expand(work);
+          final first = lines.where(
+            (e) => e.kind == 'regular' && e.number == 1,
+          );
+          final lineNumber = const int.fromEnvironment(
+            'SITE_LINE',
+            defaultValue: 1,
+          );
+          if (lineNumber < 1 || first.length < lineNumber) {
+            debugPrint(
+              'native-check: ${s.name} episodes missing-line count=${first.length}',
+            );
+            continue;
+          }
+          final line = first.elementAt(lineNumber - 1);
+          ResolvedMedia? media;
+          var via = 'none';
+          stage = 'static';
+          try {
+            media = ResolvedMedia(
+              Uri.parse(await s.rule!.resolve(line, readRule)),
+            );
+            via = 'static';
+          } on RuleAccessException {
+            rethrow;
+          } on FormatException {
+            stage = 'dynamic';
+            final page = siteDestination(s, line: line);
+            if (page != null) {
+              final resolver = NativeMediaResolver();
+              final resolved = await resolver.resolve(s, page);
+              if (resolved != null) {
+                media = resolved;
+                via =
+                    'dynamic(${resolved.format}, origin=${resolved.uri.origin}, query=${resolved.uri.hasQuery}, ref=${resolved.headers.containsKey('Referer')})';
+              }
+            }
+          }
+          var result = via;
+          if (media != null) {
+            stage = 'native';
+            final status = await checkNativePlayback(
+              tester,
+              lib,
+              line,
+              media.uri,
+              resolved: media,
+            );
+            if (status == 'native-sustained') native++;
+            result = '$via -> $status';
+          }
+          debugPrint('native-check: ${s.name} line=$lineNumber $result');
+        } on RuleAccessException catch (e) {
+          debugPrint('native-check: ${s.name} $stage ${e.message}');
+        } on HttpException catch (e) {
+          final status = RegExp(r'^HTTP \d{3}$').hasMatch(e.message)
+              ? e.message
+              : 'http-error';
+          debugPrint('native-check: ${s.name} $stage $status');
+        } catch (e) {
+          debugPrint('native-check: ${s.name} $stage ${e.runtimeType}');
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 350));
+          lib.dispose();
+        }
+      }
+      expect(checked, names.length);
+      debugPrint('native-check: native $native / $checked');
+      expect(native, greaterThanOrEqualTo(_minNative));
+    },
+    skip:
+        !Platform.isWindows ||
+        !kDebugMode ||
+        _folder.isEmpty ||
+        _sample.isEmpty ||
+        _mode != 'native',
     timeout: const Timeout(Duration(minutes: 12)),
   );
 }

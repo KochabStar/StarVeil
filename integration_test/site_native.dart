@@ -6,14 +6,16 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:starveil/catalog.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/player.dart';
+import 'package:starveil/site_player.dart';
 
 // 单线路隔离验证，避免播放器自动回退到另一条可用线路造成误判。
 Future<String> checkNativePlayback(
   WidgetTester tester,
   Library lib,
   Binding line,
-  Uri media,
-) async {
+  Uri media, {
+  ResolvedMedia? resolved,
+}) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pumpWidget(
@@ -21,7 +23,8 @@ Future<String> checkNativePlayback(
       home: PlayerPage(
         lib,
         Episode(line, [line]),
-        fromSite: (line: line, media: media),
+        fromSite: resolved == null ? (line: line, media: media) : null,
+        resolvedSite: resolved == null ? null : (line: line, media: resolved),
       ),
     ),
   );

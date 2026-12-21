@@ -82,6 +82,16 @@ void main() {
             }
             res.contentLength = media.length - from;
             res.add(media.sublist(from));
+          case '/sniff-m3u':
+            res.write('''<!doctype html><script>
+              fetch('/api/stream?sign=ok').then(r=>r.text());
+            </script>''');
+          case '/api/stream':
+            res.headers.contentType = ContentType.text;
+            res.write('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-ENDLIST\n');
+          case '/sniff-mp4':
+            res.write('''<!doctype html><video muted autoplay playsinline
+              src="/sample.mp4?token=abc"></video>''');
           default:
             signals.add(path);
             res.statusCode = 204;
@@ -133,6 +143,33 @@ void main() {
     await visit(a, '/check', '/saved');
     await clear(a);
     await visit(a, '/check', '/empty');
+  }, skip: skipSample);
+
+  testWidgets('临时 WebView2 动态嗅探识别无后缀 #EXTM3U 与带参数视频并回传请求头', (tester) async {
+    final source = Source.parse(
+      '''{"name":"嗅探测试","baseURL":"https://example.org/","version":"1","preferSitePlayer":true,"searchURL":"/search?q=@keyword","searchList":"//section","searchName":"//a","searchResult":"//a","chapterResult":"//a"}''',
+    );
+    lib.install(source);
+    final hls = await NativeMediaResolver().resolve(
+      source,
+      origin.resolve('/sniff-m3u'),
+      allowLoopback: true,
+    );
+    expect(hls, isNotNull);
+    expect(hls!.uri, origin.resolve('/api/stream?sign=ok'));
+    expect(hls.isHls, isTrue);
+    expect(hls.headers['Referer'], origin.resolve('/sniff-m3u').toString());
+    expect(hls.headers['User-Agent'], isNotEmpty);
+
+    final mp4 = await NativeMediaResolver().resolve(
+      source,
+      origin.resolve('/sniff-mp4'),
+      allowLoopback: true,
+    );
+    expect(mp4, isNotNull);
+    expect(mp4!.uri, origin.resolve('/sample.mp4?token=abc'));
+    expect(mp4.format, 'video');
+    expect(mp4.headers['Referer'], origin.resolve('/sniff-mp4').toString());
   }, skip: skipSample);
 
   testWidgets('原生转交独立验证首帧、持续播放、分集进度与退出释放', (tester) async {

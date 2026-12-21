@@ -13,19 +13,109 @@ import 'window_frame.dart';
 const _channel = MethodChannel('app.starveil/site_player');
 int _sequence = 0;
 
+/// 仅在当前播放会话内存中使用，不写入片库历史、备份、规则或日志。
+class ResolvedMedia {
+  const ResolvedMedia(
+    this.uri, {
+    this.format = 'auto',
+    this.headers = const {},
+  });
+
+  final Uri uri;
+  final String format;
+  final Map<String, String> headers;
+
+  bool get isHls =>
+      format == 'hls' || uri.path.toLowerCase().endsWith('.m3u8');
+}
+
+bool _validMediaTarget(Uri target, {bool allowLoopback = false}) {
+  if (target.host.isEmpty ||
+      target.userInfo.isNotEmpty ||
+      target.hasFragment) {
+    return false;
+  }
+  if (target.scheme == 'https') return isMediaDomain(target);
+  return allowLoopback &&
+      kDebugMode &&
+      target.scheme == 'http' &&
+      target.host == '127.0.0.1' &&
+      target.hasPort;
+}
+
+ResolvedMedia? dynamicSiteMedia(
+  Uri page,
+  Object? raw, {
+  bool allowLoopback = false,
+}) {
+  String? url;
+  var format = 'auto';
+  String? referer;
+  String? ua;
+  if (raw is String) {
+    url = raw;
+  } else if (raw is Map) {
+    if (raw['url'] is String) url = raw['url'] as String;
+    if (raw['format'] case final String f when const {'hls', 'video', 'auto'}
+        .contains(f)) {
+      format = f;
+    }
+    if (raw['referer'] is String) referer = raw['referer'] as String;
+    if (raw['userAgent'] is String) ua = raw['userAgent'] as String;
+  }
+  if (url == null ||
+      url.isEmpty ||
+      url.length > 4096 ||
+      url.contains(RegExp(r'[\x00-\x20\\]'))) {
+    return null;
+  }
+  final target = Uri.tryParse(url);
+  if (target == null ||
+      !_validMediaTarget(target, allowLoopback: allowLoopback) ||
+      target == page) {
+    return null;
+  }
+  final headers = <String, String>{};
+  if (referer != null &&
+      referer.isNotEmpty &&
+      referer.length <= 2048 &&
+      !referer.contains(RegExp(r'[\x00-\x20\\]'))) {
+    final refUri = Uri.tryParse(referer);
+    if (refUri != null &&
+        _validMediaTarget(refUri, allowLoopback: allowLoopback)) {
+      headers['Referer'] = referer;
+    }
+  }
+  if (ua != null &&
+      ua.isNotEmpty &&
+      ua.length <= 512 &&
+      !ua.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
+    headers['User-Agent'] = ua;
+  }
+  return ResolvedMedia(target, format: format, headers: headers);
+}
+
 // 与交互网页使用不同的方法。旧版宿主不认识 resolve 时直接失败，不显示网页。
 class NativeMediaResolver {
   final int _id = ++_sequence;
   bool _closed = false;
-  Uri? unlisted;
 
-  Future<Uri?> resolve(Source source, Uri page) async {
-    if (_closed ||
-        source.rule?.dynamicMedia != true ||
-        page.scheme != 'https' ||
-        page.host.isEmpty ||
-        page.userInfo.isNotEmpty ||
-        !source.rule!.origins.contains(page.origin)) {
+  Future<ResolvedMedia?> resolve(
+    Source source,
+    Uri page, {
+    @visibleForTesting bool allowLoopback = false,
+  }) async {
+    final validPage =
+        page.host.isNotEmpty &&
+        page.userInfo.isEmpty &&
+        ((page.scheme == 'https' &&
+                source.rule!.origins.contains(page.origin)) ||
+            (allowLoopback &&
+                kDebugMode &&
+                page.scheme == 'http' &&
+                page.host == '127.0.0.1' &&
+                page.hasPort));
+    if (_closed || source.rule?.dynamicMedia != true || !validPage) {
       return null;
     }
     try {
@@ -36,37 +126,20 @@ class NativeMediaResolver {
             'url': page.toString(),
           })
           .timeout(const Duration(seconds: 5));
-      Uri? previous;
-      for (var i = 0; !_closed && i < 24; i++) {
+      for (var i = 0; !_closed && i < 50; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         if (_closed) return null;
         final value = await _channel
             .invokeMethod<Object>('resource', {'id': _id})
             .timeout(const Duration(seconds: 1));
-        if (_closed) return null;
-        if (value == null) {
-          previous = null;
-          continue;
-        }
-        if (value is! String) return null;
-        final candidate = Uri.tryParse(value);
-        if (candidate == null || !isMediaDomain(candidate)) return null;
-        final target = publicSiteMedia(
+        if (_closed || value == null) continue;
+        final media = dynamicSiteMedia(
           page,
           value,
-          mediaOrigin: source.rule!.siteMediaOrigin ?? candidate.origin,
+          allowLoopback: allowLoopback,
         );
-        if (target == null) return null;
-        if (target == previous) {
-          if (target.origin == page.origin ||
-              target.origin == source.rule!.siteMediaOrigin) {
-            return target;
-          }
-          // 未声明的域名仅供用户核对，不自动交给原生播放器。
-          unlisted = target;
-          return null;
-        }
-        previous = target;
+        if (media != null) return media;
+        return null;
       }
     } on Exception {
       return null;

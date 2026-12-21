@@ -173,30 +173,39 @@ void main() {
     }
   });
 
-  testWidgets('临时解析只使用独立通道，连续两次匹配后关闭，忽略已取消的返回', (tester) async {
+  testWidgets('临时解析只使用独立通道，命中后立即关闭并保留临时格式与请求头，忽略已取消返回', (tester) async {
     final page = Uri.parse('https://media.example.org/watch');
     source = Source.parse(
       jsonEncode({...source.data, 'preferSitePlayer': true}),
     );
-    const media = 'https://media.example.org/1.m3u8';
-    final pending = Completer<String>();
+    const media = 'https://cdn.example.org/stream/1?sign=abc';
+    final pending = Completer<Object?>();
     var wait = false;
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
-      if (call.method == 'resource') return wait ? pending.future : media;
+      if (call.method == 'resource') {
+        return wait
+            ? pending.future
+            : {
+                'url': media,
+                'format': 'hls',
+                'referer': 'https://player.example.org/',
+                'userAgent': 'Mozilla/5.0',
+              };
+      }
       return null;
     });
     final first = NativeMediaResolver().resolve(source, page);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(await first, Uri.parse(media));
-    expect(calls.map((c) => c.method), [
-      'resolve',
-      'resource',
-      'resource',
-      'close',
-    ]);
+    final resolved = await first;
+    expect(resolved?.uri, Uri.parse(media));
+    expect(resolved?.isHls, isTrue);
+    expect(resolved?.headers, {
+      'Referer': 'https://player.example.org/',
+      'User-Agent': 'Mozilla/5.0',
+    });
+    expect(calls.map((c) => c.method), ['resolve', 'resource', 'close']);
     expect(calls.first.arguments['url'], page.toString());
     final next = NativeMediaResolver();
     wait = true;
@@ -211,40 +220,43 @@ void main() {
     expect(calls.first.arguments['id'], isNot(calls.last.arguments['id']));
   });
 
-  testWidgets('动态视频拒绝签名参数，未声明的域名只允许单次核对', (tester) async {
+  testWidgets('动态视频允许临时查询参数与公开 CDN，拒绝内网、片段、账号信息和非法头', (tester) async {
     const origin = 'https://cdn.example.org';
     final page = Uri.parse('https://media.example.org/watch');
-    Future<NativeMediaResolver> probe(String value, {String? allowed}) async {
-      final s = Source.parse(
-        jsonEncode({
-          ...source.data,
-          'preferSitePlayer': true,
-          'siteMediaOrigin': ?allowed,
-        }),
-      );
+    final s = Source.parse(
+      jsonEncode({...source.data, 'preferSitePlayer': true}),
+    );
+    Future<ResolvedMedia?> probe(Object value) async {
       messenger.setMockMethodCallHandler(
         channel,
         (call) async => call.method == 'resource' ? value : null,
       );
-      final request = NativeMediaResolver();
-      final result = request.resolve(s, page);
+      final result = NativeMediaResolver().resolve(s, page);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(await result, allowed == origin ? Uri.parse(value) : null);
-      return request;
+      return result;
     }
 
-    const file = '$origin/show.m3u8';
-    expect((await probe(file)).unlisted, Uri.parse(file));
-    expect((await probe(file, allowed: origin)).unlisted, isNull);
+    const signed = '$origin/playlist?token=x&exp=1';
+    final ok = await probe({
+      'url': signed,
+      'format': 'hls',
+      'referer': 'http://127.0.0.1/bad',
+      'userAgent': 'Agent\r\nInjected',
+    });
+    expect(ok?.uri, Uri.parse(signed));
+    expect(ok?.isHls, isTrue);
+    expect(ok?.headers, isEmpty);
     for (final bad in [
-      '$file?token=x',
+      'http://cdn.example.org/a.m3u8',
+      '$origin/a.m3u8#frag',
       'https://localhost/a.mp4',
       'https://127.0.0.1/a.mp4',
+      'https://192.168.1.10/a.mp4',
       'https://user@cdn.example.org/a.mp4',
+      page.toString(),
     ]) {
-      expect((await probe(bad)).unlisted, isNull);
+      expect(await probe(bad), isNull);
     }
   });
 
