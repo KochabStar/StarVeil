@@ -10,10 +10,12 @@ import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import java.util.concurrent.atomic.AtomicReference
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
@@ -30,7 +32,60 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
     private var hide: WebChromeClient.CustomViewCallback? = null
     private var clearing = false
     private var episode: String? = null
+    private var resolving = false
+    private var resolveOrigin: String? = null
+    private val resolved = AtomicReference<Map<String, String>?>(null)
     private var reading: MethodChannel.Result? = null
+
+    private companion object {
+        const val RESOLVE_PROFILE = "sv_resolve"
+        val AD_MARKERS = listOf("googleads", "googlesyndication", "adtrafficquality", "doubleclick")
+        val STATIC_ASSET_EXTS = listOf(
+            ".js", ".css", ".html", ".htm", ".json", ".png", ".jpg", ".jpeg",
+            ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2", ".wasm", ".ts"
+        )
+    }
+
+    private fun validHttps(raw: String, limit: Int = 8192): Uri? {
+        if (raw.isEmpty() || raw.length > limit || raw.any { it <= ' ' || it == '\\' }) return null
+        val uri = Uri.parse(raw)
+        return if (uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null) uri else null
+    }
+
+    private fun inspectMediaRequest(request: WebResourceRequest) {
+        if (resolved.get() != null) return
+        val uri = request.url ?: return
+        val raw = uri.toString()
+        if (raw.length > 4096 || raw.contains('#') || validHttps(raw, 4096) == null) return
+        val lower = raw.lowercase()
+        if (AD_MARKERS.any { lower.contains(it) }) return
+        val path = (uri.path ?: "").lowercase()
+        val format = when {
+            path.endsWith(".m3u8") -> "hls"
+            path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m4v") -> "video"
+            else -> {
+                val range = request.requestHeaders.entries
+                    .firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+                if (range != null && range.startsWith("bytes=", ignoreCase = true) &&
+                    STATIC_ASSET_EXTS.none { path.endsWith(it) }) "video"
+                else return
+            }
+        }
+        val data = HashMap<String, String>(4)
+        data["url"] = raw
+        data["format"] = format
+        val ref = request.requestHeaders.entries
+            .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+        if (ref != null && validHttps(ref, 2048) != null) {
+            data["referer"] = ref
+        }
+        val ua = request.requestHeaders.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        if (ua != null && ua.isNotEmpty() && ua.length <= 512 && ua.all { it.code in 32..126 }) {
+            data["userAgent"] = ua
+        }
+        resolved.compareAndSet(null, data)
+    }
 
     private fun profile(call: MethodCall) = call.argument<String>("profile")
         ?.takeIf { Regex("sv[0-9a-f]{64}").matches(it) }
@@ -65,22 +120,33 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
                 return
             }
             if (key == null) return result.error("invalid", null, null)
-            if (call.method == "open") {
+            if (call.method == "open" || call.method == "resolve") {
                 val name = profile(call) ?: return result.error("invalid", null, null)
                 val raw = call.argument<String>("url") ?: return result.error("invalid", null, null)
-                val uri = Uri.parse(raw)
-                if (raw.length > 8192 || raw.any { it <= ' ' || it == '\\' } ||
-                    uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null) {
-                    return result.error("invalid", null, null)
-                }
+                val uri = validHttps(raw) ?: return result.error("invalid", null, null)
+                val isResolve = call.method == "resolve"
                 close()
                 id = key
-                if (call.argument<Boolean>("playback") == true) episode = raw
-                open(name, uri, bounds(call))
+                resolving = isResolve
+                if (isResolve) {
+                    resolveOrigin = uri.encodedAuthority
+                    open(RESOLVE_PROFILE, uri, FrameLayout.LayoutParams(1, 1), isResolve = true)
+                } else {
+                    if (call.argument<Boolean>("playback") == true) episode = raw
+                    open(name, uri, bounds(call), isResolve = false)
+                }
                 return result.success(null)
             }
             val page = view
             if (id != key || page == null) return result.error("cancelled", null, null)
+            if (resolving) {
+                if (call.method != "resource") return result.error("invalid", null, null)
+                val current = page.url?.let { validHttps(it) }
+                if (current == null || current.encodedAuthority != resolveOrigin) {
+                    return result.success(null)
+                }
+                return result.success(resolved.get())
+            }
             when (call.method) {
                 "video" -> {
                     val script = call.argument<String>("script")
@@ -121,8 +187,18 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun open(name: String, start: Uri, rect: FrameLayout.LayoutParams) {
+    private fun open(
+        name: String,
+        start: Uri,
+        rect: FrameLayout.LayoutParams,
+        isResolve: Boolean,
+    ) {
         val container = FrameLayout(activity)
+        if (isResolve) {
+            container.alpha = 0f
+            container.isClickable = false
+            container.isFocusable = false
+        }
         frame = container
         val page = WebView(activity)
         view = page
@@ -137,6 +213,10 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
             domStorageEnabled = true
             javaScriptEnabled = true
             mediaPlaybackRequiresUserGesture = true
+            if (isResolve) {
+                blockNetworkImage = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
+            }
         }
         fun allowed(uri: Uri) = uri.scheme == "https" &&
             uri.encodedAuthority == start.encodedAuthority && uri.userInfo == null
@@ -145,6 +225,14 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 if (request.isForMainFrame) !allowed(request.url)
                 else request.url.scheme !in setOf("https", "about", "blob", "data")
+
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                if (isResolve) inspectMediaRequest(request)
+                return null
+            }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (!allowed(Uri.parse(url))) view.stopLoading()
@@ -185,8 +273,12 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
     }
 
     fun close(rendererGone: Boolean = false) {
+        val wasResolving = resolving
         id = null
         episode = null
+        resolving = false
+        resolveOrigin = null
+        resolved.set(null)
         reading?.success(null)
         reading = null
         exitCustom()
@@ -199,5 +291,12 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
         frame = null
         if (!rendererGone) page?.stopLoading()
         page?.destroy()
+        if (wasResolving &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+            ProfileStore.getInstance().getProfile(RESOLVE_PROFILE)?.let {
+                WebStorageCompat.deleteBrowsingData(it.webStorage) {}
+            }
+        }
     }
 }

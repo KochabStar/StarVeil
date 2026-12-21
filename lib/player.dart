@@ -345,7 +345,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (error is RuleAccessException ||
           source == null ||
           source.rule?.dynamicMedia != true ||
-          !Platform.isWindows ||
+          !(Platform.isWindows || Platform.isAndroid) ||
           !mounted ||
           token != session ||
           !foreground ||
