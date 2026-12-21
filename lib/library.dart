@@ -104,6 +104,7 @@ class Library extends ChangeNotifier {
           if (id == 'cacheComments') cacheComments = value != false;
           if (id == 'dark') dark.value = value != false;
           if (id == 'largePosters') largePosters = value == true;
+          if (id == 'showWindowControls') showWindowControls = value == true;
           if (id == 'placeholderStyle') {
             placeholderStyle = PosterPlaceholderStyle.parse(value);
           }
@@ -169,7 +170,10 @@ class Library extends ChangeNotifier {
   late final DownloadQueue downloads;
   final Directory? shaderDirectory;
   UpscaleMode upscale = UpscaleMode.off;
-  bool hardwareDecode = true, cacheComments = true, largePosters = false;
+  bool hardwareDecode = true,
+      cacheComments = true,
+      largePosters = false,
+      showWindowControls = false;
   PosterPlaceholderStyle placeholderStyle = PosterPlaceholderStyle.skeleton;
   String customPlaceholderPath = '';
   static const tabLabels = ['首页', '搜索', '片库', '我的'];
@@ -192,6 +196,12 @@ class Library extends ChangeNotifier {
   void setLargePosters(bool large) {
     _write('device', 'largePosters', large);
     largePosters = large;
+    notifyListeners();
+  }
+
+  void setShowWindowControls(bool show) {
+    _write('device', 'showWindowControls', show);
+    showWindowControls = show;
     notifyListeners();
   }
 

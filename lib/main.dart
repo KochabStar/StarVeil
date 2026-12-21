@@ -155,10 +155,13 @@ class StarVeil extends StatelessWidget {
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       builder: (context, child) => ListenableBuilder(
         listenable: library,
-        builder: (context, _) => PosterPlaceholderScope(
-          style: library.placeholderStyle,
-          customImagePath: library.customPlaceholderPath,
-          child: child ?? const SizedBox.shrink(),
+        builder: (context, _) => WindowControlsScope(
+          showAll: library.showWindowControls,
+          child: PosterPlaceholderScope(
+            style: library.placeholderStyle,
+            customImagePath: library.customPlaceholderPath,
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
       ),
       home: Home(library),
@@ -350,7 +353,6 @@ class _HomeState extends State<Home> {
     Icons.video_library_rounded,
     Icons.settings_rounded,
   ];
-  int previous = 0;
 
   @override
   void initState() {
@@ -371,10 +373,8 @@ class _HomeState extends State<Home> {
       setState(() => showTopButton = next);
     }
   }
-  void select(int i) => setState(() {
-    if (tab != 3) previous = tab;
-    tab = i;
-  });
+
+  void select(int i) => setState(() => tab = i);
 
   void history() => setState(() {
     tab = 2;
@@ -447,12 +447,6 @@ class _HomeState extends State<Home> {
                 label: const Text('设置'),
               ),
             ),
-            if (wide)
-              IconButton(
-                tooltip: '返回上个页面',
-                onPressed: () => select(previous),
-                icon: const Icon(Icons.close_rounded),
-              ),
           ] else ...[
             IconButton(
               tooltip: '观看历史',

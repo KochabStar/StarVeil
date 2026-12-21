@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
@@ -233,6 +235,35 @@ void main() {
     await tester.tap(find.text('经典海景'));
     await tester.pumpAndSettle();
     expect(lib.placeholderStyle, PosterPlaceholderStyle.coast);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 默认对齐 Kazumi 极简窗口按钮，可在外观设置中开启三键', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('返回上个页面'), findsNothing);
+    expect(find.byTooltip('最小化'), findsNothing);
+    expect(find.byTooltip('最大化'), findsNothing);
+    expect(find.byTooltip('关闭窗口'), findsOneWidget);
+
+    await tester.tap(find.text('外观'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('显示最小化与最大化按钮'));
+    await tester.tap(find.text('显示最小化与最大化按钮'));
+    await tester.pumpAndSettle();
+    expect(lib.showWindowControls, isTrue);
+    expect(find.byTooltip('最小化'), findsOneWidget);
+    expect(find.byTooltip('最大化'), findsOneWidget);
+    expect(find.byTooltip('关闭窗口'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

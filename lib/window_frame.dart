@@ -7,6 +7,26 @@ import 'package:material_ui/material_ui.dart';
 
 const _channel = MethodChannel('app.starveil/window');
 
+class WindowControlsScope extends InheritedWidget {
+  const WindowControlsScope({
+    super.key,
+    required this.showAll,
+    required super.child,
+  });
+
+  final bool showAll;
+
+  static bool showAllOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<WindowControlsScope>()
+          ?.showAll ??
+      true;
+
+  @override
+  bool updateShouldNotify(WindowControlsScope oldWidget) =>
+      showAll != oldWidget.showAll;
+}
+
 class WindowDragArea extends StatelessWidget {
   const WindowDragArea({super.key, required this.child, this.height});
   final Widget child;
@@ -159,24 +179,27 @@ class _WindowButtonsState extends State<_WindowButtons> {
   );
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(right: 5),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (MediaQuery.sizeOf(context).width >= 500) ...[
-          button('最小化', Icons.remove, 'minimize'),
-          ValueListenableBuilder<bool>(
-            valueListenable: _maximized,
-            builder: (context, maximized, _) => button(
-              maximized ? '还原' : '最大化',
-              maximized ? Icons.filter_none : Icons.crop_square,
-              'maximize',
+  Widget build(BuildContext context) {
+    final showAll = WindowControlsScope.showAllOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(right: 5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showAll && MediaQuery.sizeOf(context).width >= 500) ...[
+            button('最小化', Icons.remove, 'minimize'),
+            ValueListenableBuilder<bool>(
+              valueListenable: _maximized,
+              builder: (context, maximized, _) => button(
+                maximized ? '还原' : '最大化',
+                maximized ? Icons.filter_none : Icons.crop_square,
+                'maximize',
+              ),
             ),
-          ),
+          ],
+          button('关闭窗口', Icons.close, 'close', close: true),
         ],
-        button('关闭窗口', Icons.close, 'close', close: true),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

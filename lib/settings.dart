@@ -1,4 +1,6 @@
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import 'backup_ui.dart';
@@ -402,6 +404,14 @@ class _SettingsPageState extends State<SettingsPage> {
             value: lib.largePosters,
             onChanged: lib.setLargePosters,
           ),
+          if (defaultTargetPlatform == TargetPlatform.windows)
+            SwitchListTile(
+              secondary: const Icon(Icons.web_asset_rounded),
+              title: const Text('显示最小化与最大化按钮'),
+              subtitle: const Text('关闭时仅保留右上角关闭按钮，双击顶部栏可切换最大化'),
+              value: lib.showWindowControls,
+              onChanged: lib.setShowWindowControls,
+            ),
         ]),
         _Group('封面占位与加载卡片', [
           Padding(
