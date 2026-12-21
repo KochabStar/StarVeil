@@ -17,6 +17,8 @@ AppBar windowBar({
   double? toolbarHeight,
   double? titleSpacing,
   PreferredSizeWidget? bottom,
+  Color? backgroundColor,
+  Color? foregroundColor,
 }) {
   final desktop = defaultTargetPlatform == TargetPlatform.windows;
   return AppBar(
@@ -24,6 +26,10 @@ AppBar windowBar({
     automaticallyImplyLeading: automaticallyImplyLeading,
     toolbarHeight: toolbarHeight,
     titleSpacing: titleSpacing,
+    backgroundColor: backgroundColor,
+    foregroundColor: foregroundColor,
+    elevation: 0,
+    scrolledUnderElevation: 0,
     leading: leading,
     bottom: bottom,
     title: desktop
@@ -41,7 +47,9 @@ AppBar windowBar({
             ),
           )
         : title,
-    actions: desktop ? [...?actions, const _WindowButtons()] : actions,
+    actions: desktop
+        ? [...?actions, _WindowButtons(foregroundColor: foregroundColor)]
+        : actions,
   );
 }
 
@@ -77,7 +85,8 @@ ValueNotifier<bool> _watchWindow() {
 }
 
 class _WindowButtons extends StatefulWidget {
-  const _WindowButtons();
+  const _WindowButtons({this.foregroundColor});
+  final Color? foregroundColor;
   @override
   State<_WindowButtons> createState() => _WindowButtonsState();
 }
@@ -105,15 +114,19 @@ class _WindowButtonsState extends State<_WindowButtons> {
             borderRadius: BorderRadius.circular(5),
             hoverColor: close
                 ? const Color(0xffc42b1c)
-                : Theme.of(context).colorScheme.surfaceContainerHigh,
+                : (widget.foregroundColor != null
+                      ? Colors.white12
+                      : Theme.of(context).colorScheme.surfaceContainerHigh),
             child: Icon(
               icon,
               size: 16,
               color: close
                   ? hoverClose
                         ? Colors.white
-                        : Theme.of(context).colorScheme.onSurface
-                  : Theme.of(context).colorScheme.onSurfaceVariant,
+                        : widget.foregroundColor ??
+                              Theme.of(context).colorScheme.onSurface
+                  : widget.foregroundColor?.withValues(alpha: .85) ??
+                        Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
         ),

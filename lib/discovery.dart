@@ -329,10 +329,10 @@ class EpisodeLookup extends StatefulWidget {
   final Library lib;
   final Binding work;
   @override
-  State<EpisodeLookup> createState() => _EpisodeLookupState();
+  State<EpisodeLookup> createState() => EpisodeLookupState();
 }
 
-class _EpisodeLookupState extends State<EpisodeLookup> {
+class EpisodeLookupState extends State<EpisodeLookup> {
   bool busy = false;
   String? feedback;
   final pending = <Binding>[];

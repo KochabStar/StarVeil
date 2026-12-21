@@ -16,6 +16,7 @@ import 'bangumi.dart';
 import 'bangumi_sync_ui.dart';
 import 'settings.dart';
 import 'catalog.dart';
+import 'details_ui.dart';
 import 'discovery.dart';
 import 'follow.dart';
 import 'follow_ui.dart';
@@ -1047,18 +1048,46 @@ class _DetailsState extends State<Details> {
   Library get lib => widget.lib;
   Binding get work => widget.work;
   Subject? get online => widget.online;
+  final lookupKey = GlobalKey<EpisodeLookupState>();
   Subject? loadedSubject;
   bool loading = false;
+  bool loadingSubject = false;
+  bool subjectOffline = false;
+  int tab = 0;
   String? loadError;
   RuleAccessException? access;
 
   @override
   void initState() {
     super.initState();
+    loadedSubject = online;
+    if (online != null) fetchSubject();
     if (!widget.autoLoad || online != null || !canRefresh) return;
     if ((work.entry || widget.autoplay) &&
         lib.episodes(work).every((e) => e.lines.isEmpty)) {
       loadEpisodes(autoplay: widget.autoplay);
+    }
+  }
+
+  Future<void> fetchSubject({bool refresh = false}) async {
+    final target = online;
+    if (target == null) return;
+    if (!loadingSubject) setState(() => loadingSubject = true);
+    try {
+      final result = await lib.bangumi.subject(
+        target.id,
+        refresh: refresh,
+        persist: !lib.private,
+      );
+      if (!mounted) return;
+      setState(() {
+        loadedSubject = result.data;
+        subjectOffline = result.offline;
+      });
+    } on Exception {
+      if (mounted) setState(() => subjectOffline = true);
+    } finally {
+      if (mounted) setState(() => loadingSubject = false);
     }
   }
 
@@ -1093,6 +1122,167 @@ class _DetailsState extends State<Details> {
     if (autoplay && ok && lib.current(source)) playLoaded();
   }
 
+  Widget _episodeList(
+    BuildContext context,
+    List<Episode> episodes,
+    Follow? follow,
+    Iterable<Binding> pending,
+    bool noLines,
+    int? subjectId,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      if (loading) ...[
+        const LinearProgressIndicator(),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Text('正在加载分集…'),
+        ),
+      ],
+      if (loadError != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(loadError!),
+        ),
+      if (access != null &&
+          canRefresh &&
+          lib.sources[work.source]?.rule != null)
+        TextButton(
+          onPressed: () => showSourceSite(
+            context,
+            lib,
+            lib.sources[work.source]!,
+            reason: access?.message,
+          ),
+          child: const Text('打开原站'),
+        ),
+      for (final group in episodes.map((ep) => ep.info.group).toSet()) ...[
+        Section(
+          episodes
+              .firstWhere((e) => e.info.group == group)
+              .info
+              .label
+              .split(' · ')
+              .first
+              .replaceFirst(RegExp(r'特别篇 \d+'), '特别篇'),
+        ),
+        for (final e in episodes.where((e) => e.info.group == group))
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Material(
+              color: context.palette.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(14),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                title: Text(e.info.label),
+                subtitle: Text(
+                  e.lines.isEmpty
+                      ? '暂无可用来源'
+                      : [
+                          if (follow?.unread.contains(e.id) == true &&
+                              !lib.history.containsKey(e.id))
+                            '新集',
+                          '${e.lines.length} 条线路',
+                          lib.history[e.id]?.done == true
+                              ? '已看'
+                              : clock(
+                                  lib.history[e.id]?.position ?? Duration.zero,
+                                ),
+                        ].join(' · '),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (e.lines.any(
+                      (b) =>
+                          supportsSite(lib, b) &&
+                          (lib.history[e.id] == null ||
+                              b.sameCut(lib.history[e.id]!.line)),
+                    ))
+                      IconButton(
+                        tooltip: '网页播放',
+                        icon: const Icon(Icons.language),
+                        onPressed: () => playEpisodePage(context, lib, e),
+                      ),
+                    if (lib.downloads.available &&
+                        e.lines.any(
+                          (b) => !b.offline && !b.local && !b.pending,
+                        ))
+                      DownloadButton(lib.downloads, e),
+                    const Icon(Icons.play_circle_outline),
+                  ],
+                ),
+                enabled: e.lines.isNotEmpty,
+                onTap: () => play(context, lib, e),
+              ),
+            ),
+          ),
+      ],
+      if (!loading &&
+          (noLines || follow != null && subjectId == null) &&
+          canRefresh)
+        TextButton(
+          onPressed: () => loadEpisodes(autoplay: widget.autoplay),
+          child: Text(
+            loadError != null
+                ? '重试加载分集'
+                : work.entry && episodes.isEmpty
+                ? '加载分集'
+                : '刷新在线分集',
+          ),
+        ),
+      if (noLines && (!work.entry || lib.disabled.contains(work.source)))
+        TextButton(
+          onPressed: () => showSettings(
+            context,
+            lib,
+            initial: SettingsSection.sources,
+          ),
+          child: const Text('暂无可用来源 · 查看设置'),
+        ),
+      if (pending.isNotEmpty) const Section('待核对与人工关联'),
+      for (final b in pending)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Material(
+            color: context.palette.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              title: Text('${b.sourceName} · ${b.label}'),
+              trailing: TextButton(
+                onPressed: () async {
+                  if (lib.links.containsKey(b.key)) {
+                    lib.bind(b, null);
+                    return;
+                  }
+                  final target = await showDialog<Binding>(
+                    context: context,
+                    builder: (c) => SimpleDialog(
+                      title: const Text('关联到此集'),
+                      children: [
+                        for (final e in episodes)
+                          SimpleDialogOption(
+                            onPressed: () => Navigator.pop(c, e.info),
+                            child: Text(e.info.label),
+                          ),
+                        SimpleDialogOption(
+                          onPressed: () => Navigator.pop(c),
+                          child: const Text('保持独立'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (target != null) lib.bind(b, target);
+                },
+                child: Text(lib.links.containsKey(b.key) ? '撤销关联' : '核对来源'),
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: lib,
@@ -1106,7 +1296,10 @@ class _DetailsState extends State<Details> {
       final subjectId = work.work.startsWith('bgm:')
           ? int.tryParse(work.work.substring(4))
           : null;
+      final subject =
+          loadedSubject ?? online ?? Subject.parse(work.data['subject']);
       final favorite = FilledButton.icon(
+        style: FilledButton.styleFrom(shape: const StadiumBorder()),
         icon: Icon(saved ? Icons.favorite : Icons.favorite_border),
         label: Text(saved ? '已收藏' : '收藏'),
         onPressed: () {
@@ -1125,240 +1318,189 @@ class _DetailsState extends State<Details> {
         },
       );
       final actions = FollowActions(lib, work, favorite: favorite);
+      final showTabs = online != null;
+      final tabs = [
+        '概览',
+        episodes.isEmpty ? '选集' : '选集 (${episodes.length})',
+      ];
+      final hasFab =
+          start != null ||
+          (online != null && noLines && lib.searchable.isNotEmpty);
       return Scaffold(
-        appBar: windowBar(title: const Text('作品详情')),
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1100),
-            child: ListView(
-              padding: const EdgeInsets.all(18),
-              children: [
-                if (loading) ...[
-                  const LinearProgressIndicator(),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text('正在加载分集…'),
-                  ),
-                ] else if (start != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.play_arrow_rounded),
-                      label: Text(
-                        '${lib.resume(work.work) == null ? '播放' : '续播'} · ${start.info.label}',
-                      ),
-                      onPressed: () => play(context, lib, start),
-                    ),
-                  ),
-                if (loadError != null) Text(loadError!),
-                if (subjectId != null && lib.searchable.isNotEmpty)
-                  EpisodeLookup(
-                    lib,
-                    (loadedSubject ?? online)?.reference ?? work,
-                    key: ValueKey(work.work),
-                    onPlay: playLoaded,
-                    autoSearch:
-                        widget.autoplay &&
-                        widget.autoLoad &&
-                        noLines &&
-                        (online != null || !canRefresh),
-                  ),
-                if (access != null &&
-                    canRefresh &&
-                    lib.sources[work.source]?.rule != null)
-                  TextButton(
-                    onPressed: () => showSourceSite(
-                      context,
-                      lib,
-                      lib.sources[work.source]!,
-                      reason: access?.message,
-                    ),
-                    child: const Text('打开原站'),
-                  ),
-                if (online != null)
-                  SubjectPanel(
-                    lib,
-                    online!.id,
-                    key: ValueKey(online!.id),
-                    initial: online,
-                    onLoaded: (subject) =>
-                        setState(() => loadedSubject = subject),
-                    actions: actions,
-                  )
-                else
-                  BannerArt(
-                    color: work.title.hashCode,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          work.year?.toString() ?? work.sourceName,
-                          style: TextStyle(color: context.mint),
-                        ),
-                        Text(
-                          work.title,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        actions,
-                      ],
-                    ),
-                  ),
-                if (online == null && subjectId != null)
-                  TextButton.icon(
-                    onPressed: () => showPage(
-                      context,
-                      Details(
-                        lib,
-                        work,
-                        online:
-                            Subject.parse(work.data['subject']) ??
-                            Subject.parse({
-                              'id': subjectId,
-                              'name': work.title,
-                            }),
-                      ),
-                    ),
-                    icon: const Icon(Icons.info_outline),
-                    label: const Text('查看 Bangumi 资料'),
-                  ),
-                if (subjectId != null && !lib.private)
-                  TextButton.icon(
-                    onPressed: () =>
-                        showPage(context, BangumiSyncPage(lib, work: work)),
-                    icon: const Icon(Icons.sync),
-                    label: const Text('同步 Bangumi 追番进度'),
-                  ),
-                if (online != null && noLines && lib.searchable.isEmpty)
-                  Padding(
-                    padding: EdgeInsets.only(top: 18),
-                    child: Text(
-                      '暂无可搜索的播放来源。可以先收藏或追更，启用搜索来源后再查找分集。',
-                      style: TextStyle(color: context.muted),
-                    ),
-                  ),
-                for (final group
-                    in episodes.map((ep) => ep.info.group).toSet()) ...[
-                  Section(
-                    episodes
-                        .firstWhere((e) => e.info.group == group)
-                        .info
-                        .label
-                        .split(' · ')
-                        .first
-                        .replaceFirst(RegExp(r'特别篇 \d+'), '特别篇'),
-                  ),
-                  for (final e in episodes.where((e) => e.info.group == group))
-                    ListTile(
-                      title: Text(e.info.label),
-                      subtitle: Text(
-                        e.lines.isEmpty
-                            ? '暂无可用来源'
-                            : [
-                                if (follow?.unread.contains(e.id) == true &&
-                                    !lib.history.containsKey(e.id))
-                                  '新集',
-                                '${e.lines.length} 条线路',
-                                lib.history[e.id]?.done == true
-                                    ? '已看'
-                                    : clock(
-                                        lib.history[e.id]?.position ??
-                                            Duration.zero,
-                                      ),
-                              ].join(' · '),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (e.lines.any(
-                            (b) =>
-                                supportsSite(lib, b) &&
-                                (lib.history[e.id] == null ||
-                                    b.sameCut(lib.history[e.id]!.line)),
-                          ))
-                            IconButton(
-                              tooltip: '网页播放',
-                              icon: const Icon(Icons.language),
-                              onPressed: () => playEpisodePage(context, lib, e),
-                            ),
-                          if (lib.downloads.available &&
-                              e.lines.any(
-                                (b) => !b.offline && !b.local && !b.pending,
-                              ))
-                            DownloadButton(lib.downloads, e),
-                          const Icon(Icons.play_circle_outline),
-                        ],
-                      ),
-                      enabled: e.lines.isNotEmpty,
-                      onTap: () => play(context, lib, e),
-                    ),
-                ],
-                if (!loading &&
-                    (noLines || follow != null && subjectId == null) &&
-                    canRefresh)
-                  TextButton(
-                    onPressed: () => loadEpisodes(autoplay: widget.autoplay),
-                    child: Text(
-                      loadError != null
-                          ? '重试加载分集'
-                          : work.entry && episodes.isEmpty
-                          ? '加载分集'
-                          : '刷新在线分集',
-                    ),
-                  ),
-                if (noLines &&
-                    (!work.entry || lib.disabled.contains(work.source)))
-                  TextButton(
-                    onPressed: () => showSettings(
-                      context,
-                      lib,
-                      initial: SettingsSection.sources,
-                    ),
-                    child: const Text('暂无可用来源 · 查看设置'),
-                  ),
-                if (pending.isNotEmpty) const Section('待核对与人工关联'),
-                for (final b in pending)
-                  ListTile(
-                    title: Text('${b.sourceName} · ${b.label}'),
-                    trailing: TextButton(
-                      onPressed: () async {
-                        if (lib.links.containsKey(b.key)) {
-                          lib.bind(b, null);
-                          return;
-                        }
-                        final target = await showDialog<Binding>(
-                          context: context,
-                          builder: (c) => SimpleDialog(
-                            title: const Text('关联到此集'),
-                            children: [
-                              for (final e in episodes)
-                                SimpleDialogOption(
-                                  onPressed: () => Navigator.pop(c, e.info),
-                                  child: Text(e.info.label),
-                                ),
-                              SimpleDialogOption(
-                                onPressed: () => Navigator.pop(c),
-                                child: const Text('保持独立'),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (target != null) lib.bind(b, target);
-                      },
-                      child: Text(
-                        lib.links.containsKey(b.key) ? '撤销关联' : '核对来源',
-                      ),
-                    ),
-                  ),
-              ],
+        extendBodyBehindAppBar: true,
+        appBar: windowBar(
+          title: const SizedBox.shrink(),
+          backgroundColor: Colors.transparent,
+        ),
+        floatingActionButton: start != null
+            ? FloatingActionButton.extended(
+                backgroundColor: context.palette.primaryContainer,
+                foregroundColor: context.palette.onPrimaryContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: Text(
+                  '${lib.resume(work.work) == null ? '播放' : '续播'} · ${start.info.label}',
+                ),
+                onPressed: () => play(context, lib, start),
+              )
+            : online != null && noLines && lib.searchable.isNotEmpty
+            ? FloatingActionButton.extended(
+                backgroundColor: context.palette.primaryContainer,
+                foregroundColor: context.palette.onPrimaryContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('开始观看'),
+                onPressed: () {
+                  if (tab != 0) setState(() => tab = 0);
+                  lookupKey.currentState?.search();
+                },
+              )
+            : null,
+        body: ListView(
+          padding: EdgeInsets.only(bottom: hasFab ? 88 : 28),
+          children: [
+            DetailsHero(
+              seed: subject?.id ?? work.title.hashCode,
+              title: subject?.title ?? work.title,
+              original: subject?.original ?? '',
+              cover: subject?.cover ?? '',
+              online: subject != null,
+              date: subject?.date ?? '',
+              metaLabel: work.year != null ? '年份:' : '来源:',
+              metaValue: work.year?.toString() ?? work.sourceName,
+              score: subject?.score ?? 0,
+              ratingTotal: subject?.ratingTotal ?? 0,
+              rank: subject?.rank ?? 0,
+              episodes: subject?.episodes ?? 0,
+              ratingCounts: subject?.ratingCounts ?? const [],
+              actions: actions,
             ),
-          ),
+            if (showTabs) ...[
+              DetailsTabStrip(
+                tabs: tabs,
+                index: tab,
+                onChanged: (i) => setState(() => tab = i),
+              ),
+              const SizedBox(height: 4),
+            ],
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 980),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (showTabs && tab == 0) ...[
+                        SubjectOverview(
+                          subject,
+                          id: online!.id,
+                          loading: loadingSubject,
+                          offline: subjectOffline,
+                          onRetry: () => fetchSubject(refresh: true),
+                        ),
+                        const SizedBox(height: 12),
+                        if (subjectId != null && lib.searchable.isNotEmpty)
+                          EpisodeLookup(
+                            lib,
+                            (loadedSubject ?? online)?.reference ?? work,
+                            key: lookupKey,
+                            onPlay: playLoaded,
+                            autoSearch:
+                                widget.autoplay &&
+                                widget.autoLoad &&
+                                noLines &&
+                                (online != null || !canRefresh),
+                          ),
+                        if (subjectId != null && !lib.private)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: TextButton.icon(
+                              onPressed: () => showPage(
+                                context,
+                                BangumiSyncPage(lib, work: work),
+                              ),
+                              icon: const Icon(Icons.sync),
+                              label: const Text('同步 Bangumi 追番进度'),
+                            ),
+                          ),
+                        if (noLines && lib.searchable.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Text(
+                              '暂无可搜索的播放来源。可以先收藏或追更，启用搜索来源后再查找分集。',
+                              style: TextStyle(color: context.muted),
+                            ),
+                          ),
+                      ] else ...[
+                        if (online == null &&
+                            subjectId != null &&
+                            lib.searchable.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: EpisodeLookup(
+                              lib,
+                              (loadedSubject ?? online)?.reference ?? work,
+                              key: lookupKey,
+                              onPlay: playLoaded,
+                              autoSearch:
+                                  widget.autoplay &&
+                                  widget.autoLoad &&
+                                  noLines &&
+                                  !canRefresh,
+                            ),
+                          ),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            if (online == null && subjectId != null)
+                              TextButton.icon(
+                                onPressed: () => showPage(
+                                  context,
+                                  Details(
+                                    lib,
+                                    work,
+                                    online:
+                                        Subject.parse(work.data['subject']) ??
+                                        Subject.parse({
+                                          'id': subjectId,
+                                          'name': work.title,
+                                        }),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.info_outline),
+                                label: const Text('查看 Bangumi 资料'),
+                              ),
+                            if (subjectId != null && !lib.private)
+                              TextButton.icon(
+                                onPressed: () => showPage(
+                                  context,
+                                  BangumiSyncPage(lib, work: work),
+                                ),
+                                icon: const Icon(Icons.sync),
+                                label: const Text('同步 Bangumi 追番进度'),
+                              ),
+                          ],
+                        ),
+                        _episodeList(
+                          context,
+                          episodes,
+                          follow,
+                          pending,
+                          noLines,
+                          subjectId,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     },

@@ -7,13 +7,21 @@ import 'catalog.dart';
 
 part 'bangumi_account.dart';
 
+class SubjectTag {
+  const SubjectTag(this.name, this.count);
+  final String name;
+  final int count;
+}
+
 /// 日历使用旧版字段，榜单、搜索、详情使用 v0 字段。
 class Subject {
   final int id;
   final String title, original, cover, summary, date;
   final List<String> aliases;
-  final int rank, episodes;
+  final int rank, episodes, ratingTotal;
   final double score;
+  final List<int> ratingCounts;
+  final List<SubjectTag> tags;
 
   const Subject._(
     this.id,
@@ -25,7 +33,10 @@ class Subject {
     this.date,
     this.rank,
     this.episodes,
+    this.ratingTotal,
     this.score,
+    this.ratingCounts,
+    this.tags,
   );
 
   static Subject? parse(Object? value) {
@@ -46,6 +57,24 @@ class Subject {
         ? value['images'] as Json
         : <String, dynamic>{};
     final score = double.tryParse('${rating['score']}') ?? 0;
+    final ratingTotal = number(rating['total']);
+    final countMap = rating['count'];
+    final counts = countMap is Map
+        ? [for (var i = 1; i <= 10; i++) number(countMap['$i']).clamp(0, 1 << 30)]
+        : const <int>[];
+    final hasCounts = counts.any((n) => n > 0);
+    final tags = <SubjectTag>[];
+    final rawTags = value['tags'];
+    if (rawTags is List) {
+      final seen = <String>{};
+      for (final item in rawTags.whereType<Json>()) {
+        final name = text(item['name']);
+        if (name.isEmpty || !seen.add(name)) continue;
+        final count = number(item['count']);
+        tags.add(SubjectTag(name, count > 0 ? count : 0));
+        if (tags.length >= 20) break;
+      }
+    }
     String cover = '';
     for (final key in ['common', 'medium', 'large', 'small']) {
       final uri = Uri.tryParse(text(images[key]));
@@ -83,7 +112,10 @@ class Subject {
       number(value['total_episodes']) > 0
           ? number(value['total_episodes'])
           : number(value['eps'] ?? value['eps_count']),
+      ratingTotal > 0 ? ratingTotal : 0,
       score > 0 && score <= 10 ? score : 0,
+      hasCounts ? counts : const [],
+      tags,
     );
   }
 
@@ -100,7 +132,17 @@ class Subject {
     'images': {'common': cover},
     'summary': summary,
     'date': date,
-    'rating': {'rank': rank, 'score': score},
+    'rating': {
+      'rank': rank,
+      'score': score,
+      if (ratingTotal > 0) 'total': ratingTotal,
+      if (ratingCounts.length == 10)
+        'count': {for (var i = 0; i < 10; i++) '${i + 1}': ratingCounts[i]},
+    },
+    if (tags.isNotEmpty)
+      'tags': [
+        for (final t in tags) {'name': t.name, 'count': t.count},
+      ],
     'eps': episodes,
   };
 
