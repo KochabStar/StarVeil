@@ -18,6 +18,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'catalog.dart';
 import 'download_ui.dart';
 import 'enhancement.dart';
+import 'external_player.dart';
 import 'playback_options.dart';
 import 'library.dart';
 import 'site_browser.dart';
@@ -93,6 +94,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   double brightness = 1.0;
   bool verticalBrightness = false;
   bool capturingScreenshot = false;
+  String? activeMediaTarget;
+  Map<String, String> activeMediaHeaders = const {};
   ({IconData icon, String label, double value})? adjustHud;
   Timer? hudTimer;
 
@@ -468,6 +471,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     cancelResolution();
     resizeTimer?.cancel();
     outputSize = null;
+    activeMediaTarget = null;
+    activeMediaHeaders = const {};
     cancelAutoNext();
     timeout?.cancel();
     for (final sub in subscriptions) {
@@ -701,6 +706,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             // 部分平台或测试环境可能不支持自定义 demuxer 属性。
           }
         }
+        activeMediaTarget = media.uri.toString();
+        activeMediaHeaders = media.headers;
         await p.open(
           Media(
             media.uri.toString(),
@@ -1309,12 +1316,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             PopupMenuButton<String>(
               tooltip: '更多选项',
               icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
-              onSelected: (value) {
+              onSelected: (value) async {
                 switch (value) {
                   case 'tracks':
                     tracks();
                   case 'options':
                     configurePlayback();
+                  case 'external':
+                    final target = activeMediaTarget;
+                    if (target == null) return;
+                    await player?.pause();
+                    final ok = await openInExternalPlayer(
+                      target,
+                      customExe: lib.externalPlayerPath,
+                      headers: activeMediaHeaders,
+                    );
+                    if (mounted) {
+                      notice(ok ? '已调用外部播放器打开' : '未找到可用的外部播放器');
+                    }
                   case 'site':
                     openSitePlayer();
                   case 'info':
@@ -1326,6 +1345,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   const PopupMenuItem(value: 'tracks', child: Text('音轨与字幕')),
                 if (ready && !trial)
                   const PopupMenuItem(value: 'options', child: Text('跳过与连播')),
+                if (activeMediaTarget != null)
+                  const PopupMenuItem(
+                    value: 'external',
+                    child: Text('用外部播放器打开'),
+                  ),
                 if (site != null &&
                     line != null &&
                     lib.current(site!) &&

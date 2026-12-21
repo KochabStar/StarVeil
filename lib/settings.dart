@@ -265,6 +265,26 @@ class _SettingsPageState extends State<SettingsPage> {
               if (mounted && next != null) lib.setDefaults(next);
             },
           ),
+          if (defaultTargetPlatform == TargetPlatform.windows)
+            ListTile(
+              leading: const Icon(Icons.open_in_new_rounded),
+              title: const Text('外部播放器程序'),
+              subtitle: Text(
+                lib.externalPlayerPath.isEmpty
+                    ? '默认使用系统关联程序，可指定 mpv / PotPlayer'
+                    : lib.externalPlayerPath,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: lib.externalPlayerPath.isNotEmpty
+                  ? IconButton(
+                      tooltip: '清除外部播放器路径',
+                      onPressed: () => lib.setExternalPlayerPath(''),
+                      icon: const Icon(Icons.close_rounded),
+                    )
+                  : const Icon(Icons.chevron_right_rounded),
+              onTap: pickExternalPlayer,
+            ),
         ]),
         const _Note('已单独设置的季度沿用原设置。'),
         _Group('隐私', [
@@ -308,6 +328,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ]),
         const _Group('播放快捷键', [
           ListTile(title: Text('播放或暂停'), trailing: Text('空格')),
+          ListTile(title: Text('视频截图'), trailing: Text('S')),
           ListTile(title: Text('调节音量'), trailing: Text('↑ / ↓')),
           ListTile(title: Text('切换全屏'), trailing: Text('F / F11')),
           ListTile(title: Text('显示或隐藏弹幕'), trailing: Text('D')),
@@ -379,6 +400,49 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: const Text('关闭后使用浅色主题'),
               value: value,
               onChanged: lib.setDark,
+            ),
+          ),
+          ValueListenableBuilder<bool>(
+            valueListenable: lib.dark,
+            builder: (context, isDark, _) => SwitchListTile(
+              secondary: const Icon(Icons.contrast_rounded),
+              title: const Text('OLED 纯黑模式'),
+              subtitle: const Text('深色模式下将背景与侧栏设为纯黑'),
+              value: lib.oledDark,
+              onChanged: isDark ? lib.setOledDark : null,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '主题配色',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final accent in ThemeAccent.values)
+                      ChoiceChip(
+                        avatar: Container(
+                          width: 16,
+                          height: 16,
+                          decoration: BoxDecoration(
+                            color: accent.seed,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        label: Text(accent.label),
+                        selected: lib.themeAccent == accent,
+                        onSelected: (_) => lib.setThemeAccent(accent),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
         ]),
@@ -512,6 +576,16 @@ class _SettingsPageState extends State<SettingsPage> {
 
   void open(Widget page) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+
+  Future<void> pickExternalPlayer() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: '可执行程序', extensions: ['exe']),
+      ],
+    );
+    if (!mounted || file == null || file.path.isEmpty) return;
+    lib.setExternalPlayerPath(file.path);
+  }
 
   Future<void> pickCustomPlaceholder() async {
     final file = await openFile(

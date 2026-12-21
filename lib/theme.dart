@@ -5,6 +5,26 @@ import 'package:material_ui/material_ui.dart';
 const mint = Color(0xff356842);
 const appFonts = ['Microsoft YaHei UI', 'Microsoft YaHei', 'sans-serif'];
 
+enum ThemeAccent {
+  mint('森系薄荷', Color(0xff356842)),
+  ocean('深海靛蓝', Color(0xff2c5ea8)),
+  sakura('樱绯粉', Color(0xffb5486e)),
+  amber('琥珀暖橙', Color(0xffb8661d)),
+  violet('星夜紫罗兰', Color(0xff6b4ba8)),
+  teal('青瓷青', Color(0xff1e7874));
+
+  const ThemeAccent(this.label, this.seed);
+  final String label;
+  final Color seed;
+
+  static ThemeAccent parse(Object? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return ThemeAccent.mint;
+  }
+}
+
 extension StarColors on BuildContext {
   ColorScheme get palette => Theme.of(this).colorScheme;
   Color get mint => palette.primary;
@@ -17,47 +37,63 @@ extension StarColors on BuildContext {
       : const Color(0xff88510c);
 }
 
-ThemeData appTheme({bool dark = false}) {
-  final colors =
-      ColorScheme.fromSeed(
-        seedColor: mint,
-        brightness: dark ? Brightness.dark : Brightness.light,
-      ).copyWith(
-        primary: dark ? const Color(0xffa1d39b) : mint,
-        onPrimary: dark ? const Color(0xff0b3810) : Colors.white,
-        primaryContainer: dark
-            ? const Color(0xff245128)
-            : const Color(0xffbcebb5),
-        onPrimaryContainer: dark
-            ? const Color(0xffbcebb5)
-            : const Color(0xff153a20),
-        surface: dark ? const Color(0xff101410) : const Color(0xfff8faf3),
-        onSurface: dark ? const Color(0xffe1e4db) : const Color(0xff191d18),
-        onSurfaceVariant: dark
-            ? const Color(0xffc2c9bd)
-            : const Color(0xff565f55),
-        surfaceContainerLow: dark
-            ? const Color(0xff191e18)
-            : const Color(0xfff1f5ed),
-        surfaceContainer: dark
-            ? const Color(0xff1d221c)
-            : const Color(0xffeef2e9),
-        surfaceContainerHigh: dark
-            ? const Color(0xff272b25)
-            : const Color(0xffe5eade),
-        secondaryContainer: dark
-            ? const Color(0xff3b4c39)
-            : const Color(0xffd6ecd1),
-        onSecondaryContainer: dark
-            ? const Color(0xffd6e8cf)
-            : const Color(0xff153a20),
-        tertiaryContainer: dark
-            ? const Color(0xff1e4c51)
-            : const Color(0xffbcebef),
-        onTertiaryContainer: dark
-            ? const Color(0xffbaebef)
-            : const Color(0xff00363b),
-      );
+ThemeData appTheme({
+  bool dark = false,
+  ThemeAccent accent = ThemeAccent.mint,
+  bool oled = false,
+}) {
+  final seeded = ColorScheme.fromSeed(
+    seedColor: accent.seed,
+    brightness: dark ? Brightness.dark : Brightness.light,
+  );
+  var colors = accent == ThemeAccent.mint
+      ? seeded.copyWith(
+          primary: dark ? const Color(0xffa1d39b) : mint,
+          onPrimary: dark ? const Color(0xff0b3810) : Colors.white,
+          primaryContainer: dark
+              ? const Color(0xff245128)
+              : const Color(0xffbcebb5),
+          onPrimaryContainer: dark
+              ? const Color(0xffbcebb5)
+              : const Color(0xff153a20),
+          surface: dark ? const Color(0xff101410) : const Color(0xfff8faf3),
+          onSurface: dark ? const Color(0xffe1e4db) : const Color(0xff191d18),
+          onSurfaceVariant: dark
+              ? const Color(0xffc2c9bd)
+              : const Color(0xff565f55),
+          surfaceContainerLow: dark
+              ? const Color(0xff191e18)
+              : const Color(0xfff1f5ed),
+          surfaceContainer: dark
+              ? const Color(0xff1d221c)
+              : const Color(0xffeef2e9),
+          surfaceContainerHigh: dark
+              ? const Color(0xff272b25)
+              : const Color(0xffe5eade),
+          secondaryContainer: dark
+              ? const Color(0xff3b4c39)
+              : const Color(0xffd6ecd1),
+          onSecondaryContainer: dark
+              ? const Color(0xffd6e8cf)
+              : const Color(0xff153a20),
+          tertiaryContainer: dark
+              ? const Color(0xff1e4c51)
+              : const Color(0xffbcebef),
+          onTertiaryContainer: dark
+              ? const Color(0xffbaebef)
+              : const Color(0xff00363b),
+        )
+      : seeded;
+  if (dark && oled) {
+    colors = colors.copyWith(
+      surface: Colors.black,
+      surfaceContainerLowest: Colors.black,
+      surfaceContainerLow: const Color(0xff0a0c0a),
+      surfaceContainer: const Color(0xff0f120f),
+      surfaceContainerHigh: const Color(0xff171b17),
+      surfaceContainerHighest: const Color(0xff202520),
+    );
+  }
   return ThemeData(
     colorScheme: colors,
     scaffoldBackgroundColor: colors.surface,

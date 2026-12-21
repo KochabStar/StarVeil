@@ -4,9 +4,12 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:sqlite3/sqlite3.dart' show Database;
 
 import 'catalog.dart';
+
+const _androidDownloadChannel = MethodChannel('app.starveil/system');
 
 enum TaskStatus { waiting, downloading, paused, failed, complete }
 
@@ -111,12 +114,56 @@ class DownloadQueue extends ChangeNotifier {
     }
   }
 
+  bool _serviceRunning = false;
+  int _lastNotifiedPct = -2;
+
+  void _syncForegroundService() {
+    if (!Platform.isAndroid) return;
+    final active = _active;
+    if (active == null || _disposed) {
+      if (!_serviceRunning) return;
+      _serviceRunning = false;
+      _lastNotifiedPct = -2;
+      unawaited(
+        _androidDownloadChannel
+            .invokeMethod<void>('stopDownloadService')
+            .catchError((_) {}),
+      );
+      return;
+    }
+    final pct = active.progress == null
+        ? -1
+        : (active.progress! * 100).round().clamp(0, 100);
+    if (_serviceRunning && pct == _lastNotifiedPct) return;
+    _serviceRunning = true;
+    _lastNotifiedPct = pct;
+    final pending = tasks.values
+        .where(
+          (t) =>
+              t.status == TaskStatus.waiting ||
+              t.status == TaskStatus.downloading,
+        )
+        .length;
+    final title = pending > 1
+        ? '${active.line.title} · ${active.line.label}（共 $pending 项）'
+        : '${active.line.title} · ${active.line.label}';
+    unawaited(
+      _androidDownloadChannel
+          .invokeMethod<void>('startDownloadService', {
+            'title': title,
+            'progress': pct,
+          })
+          .catchError((_) {}),
+    );
+  }
+
   void _save(DownloadTask t) {
     if (_disposed) return;
     db.execute('INSERT OR REPLACE INTO downloads VALUES(?,?)', [
       t.id,
       jsonEncode(t.data),
     ]);
+    _syncForegroundService();
     notifyListeners();
   }
 
@@ -189,7 +236,10 @@ class DownloadQueue extends ChangeNotifier {
     final job = tasks.values
         .where((t) => t.status == TaskStatus.waiting)
         .firstOrNull;
-    if (job == null) return;
+    if (job == null) {
+      _syncForegroundService();
+      return;
+    }
     _active = job;
     unawaited(_run(job));
   }

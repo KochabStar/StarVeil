@@ -8,6 +8,7 @@ import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/bangumi.dart';
 import 'package:starveil/catalog.dart';
 import 'package:starveil/discovery.dart';
+import 'package:starveil/external_player.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 import 'package:starveil/placeholder_card.dart';
@@ -485,6 +486,37 @@ void main() {
       tester.getTopLeft(find.text('碧海长歌')).dx,
       lessThan(tester.getTopLeft(find.text('星辰序曲')).dx),
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('外观设置支持 OLED 纯黑模式与多套主题配色实时生效，外部播放器地址校验安全', (tester) async {
+    expect(isSafeExternalTarget('https://example.org/video.mp4'), isTrue);
+    expect(isSafeExternalTarget('https://user:pass@example.org/a.mp4'), isFalse);
+    expect(isSafeExternalTarget(''), isFalse);
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('外观'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('OLED 纯黑模式'));
+    await tester.pumpAndSettle();
+    expect(lib.oledDark, isTrue);
+    expect(
+      Theme.of(tester.element(find.text('OLED 纯黑模式'))).colorScheme.surface,
+      Colors.black,
+    );
+
+    await tester.tap(find.text('深海靛蓝'));
+    await tester.pumpAndSettle();
+    expect(lib.themeAccent, ThemeAccent.ocean);
     expect(tester.takeException(), isNull);
   });
 }

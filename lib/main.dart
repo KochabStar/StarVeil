@@ -144,24 +144,25 @@ class StarVeil extends StatelessWidget {
   const StarVeil(this.library, {super.key});
   final Library library;
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: library.dark,
-    builder: (context, dark, _) => MaterialApp(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([library.dark, library]),
+    builder: (context, _) => MaterialApp(
       title: 'StarVeil',
       debugShowCheckedModeBanner: false,
-      theme: appTheme(dark: dark),
+      theme: appTheme(
+        dark: library.dark.value,
+        accent: library.themeAccent,
+        oled: library.oledDark,
+      ),
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      builder: (context, child) => ListenableBuilder(
-        listenable: library,
-        builder: (context, _) => WindowControlsScope(
-          showAll: library.showWindowControls,
-          child: PosterPlaceholderScope(
-            style: library.placeholderStyle,
-            customImagePath: library.customPlaceholderPath,
-            child: child ?? const SizedBox.shrink(),
-          ),
+      builder: (context, child) => WindowControlsScope(
+        showAll: library.showWindowControls,
+        child: PosterPlaceholderScope(
+          style: library.placeholderStyle,
+          customImagePath: library.customPlaceholderPath,
+          child: child ?? const SizedBox.shrink(),
         ),
       ),
       home: Home(library),

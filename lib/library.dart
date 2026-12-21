@@ -19,6 +19,7 @@ import 'follow.dart';
 import 'placeholder_card.dart';
 import 'series_match.dart';
 import 'series_title.dart';
+import 'theme.dart';
 
 enum WatchStatus {
   watching('在看'),
@@ -121,6 +122,11 @@ class Library extends ChangeNotifier {
           if (id == 'hardwareDecode') hardwareDecode = value != false;
           if (id == 'cacheComments') cacheComments = value != false;
           if (id == 'dark') dark.value = value != false;
+          if (id == 'oledDark') oledDark = value == true;
+          if (id == 'themeAccent') themeAccent = ThemeAccent.parse(value);
+          if (id == 'externalPlayerPath' && value is String) {
+            externalPlayerPath = value;
+          }
           if (id == 'largePosters') largePosters = value == true;
           if (id == 'showWindowControls') showWindowControls = value == true;
           if (id == 'placeholderStyle') {
@@ -194,7 +200,10 @@ class Library extends ChangeNotifier {
   bool hardwareDecode = true,
       cacheComments = true,
       largePosters = false,
-      showWindowControls = false;
+      showWindowControls = false,
+      oledDark = false;
+  ThemeAccent themeAccent = ThemeAccent.mint;
+  String externalPlayerPath = '';
   PosterPlaceholderStyle placeholderStyle = PosterPlaceholderStyle.skeleton;
   String customPlaceholderPath = '';
   static const tabLabels = ['首页', '搜索', '片库', '我的'];
@@ -203,6 +212,24 @@ class Library extends ChangeNotifier {
   void setDark(bool enabled) {
     _write('device', 'dark', enabled);
     dark.value = enabled;
+  }
+
+  void setOledDark(bool enabled) {
+    _write('device', 'oledDark', enabled);
+    oledDark = enabled;
+    notifyListeners();
+  }
+
+  void setThemeAccent(ThemeAccent accent) {
+    _write('device', 'themeAccent', accent.name);
+    themeAccent = accent;
+    notifyListeners();
+  }
+
+  void setExternalPlayerPath(String path) {
+    _write('device', 'externalPlayerPath', path);
+    externalPlayerPath = path;
+    notifyListeners();
   }
 
   static const seekChoices = [5, 10, 15, 30];

@@ -169,6 +169,60 @@ class _SourceManagerState extends State<SourceManager> {
   Library get lib => widget.lib;
   bool busy = false;
   String? error;
+  String? batchNotice;
+
+  Future<void> checkAllSubscriptions() async {
+    final entries = lib.subscriptions.entries.toList();
+    if (entries.isEmpty || busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+      batchNotice = null;
+    });
+    var updatedCount = 0;
+    var failedCount = 0;
+    final candidates = <({Source source, Uri url})>[];
+    try {
+      for (final entry in entries) {
+        try {
+          final raw = await readRule(RuleRequest.get(entry.value));
+          final source = Source.parse(raw);
+          if (source.id != entry.key) {
+            failedCount++;
+            continue;
+          }
+          final original = lib.sources[source.id];
+          final same =
+              original != null &&
+              jsonEncode(source.data) == jsonEncode(original.data);
+          if (!same) {
+            candidates.add((source: source, url: entry.value));
+          }
+        } catch (_) {
+          failedCount++;
+        }
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    if (!mounted) return;
+    for (final item in candidates) {
+      if (!mounted) break;
+      final applied = await previewSource(
+        context,
+        lib,
+        item.source,
+        url: item.url,
+      );
+      if (applied) updatedCount++;
+    }
+    if (mounted) {
+      setState(() {
+        batchNotice =
+            '已检查 ${entries.length} 条订阅：发现 ${candidates.length} 条更新，已应用 $updatedCount 条${failedCount > 0 ? '，$failedCount 条失败' : ''}';
+      });
+    }
+  }
   void edit({Source? source, Json? draft, Source? trial}) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -302,7 +356,22 @@ class _SourceManagerState extends State<SourceManager> {
         subtitle: const Text('表单、规则模板、JSON 或 kazumi:// 链接'),
         trailing: const Icon(Icons.chevron_right),
       ),
+      if (lib.subscriptions.isNotEmpty) ...[
+        const Divider(height: 1, indent: 56, endIndent: 16),
+        ListTile(
+          onTap: busy ? null : checkAllSubscriptions,
+          leading: const Icon(Icons.sync_rounded),
+          title: const Text('检查全部订阅更新'),
+          subtitle: Text('逐条核对 ${lib.subscriptions.length} 个已订阅规则源的更新'),
+          trailing: const Icon(Icons.chevron_right),
+        ),
+      ],
       if (busy) const LinearProgressIndicator(),
+      if (batchNotice != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+          child: Text(batchNotice!, style: TextStyle(color: context.mint)),
+        ),
       if (error != null)
         Padding(
           padding: const EdgeInsets.all(12),
