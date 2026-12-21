@@ -16,6 +16,7 @@ import 'bangumi.dart';
 import 'catalog.dart';
 import 'danmaku.dart';
 import 'follow.dart';
+import 'placeholder_card.dart';
 import 'series_match.dart';
 import 'series_title.dart';
 
@@ -103,6 +104,12 @@ class Library extends ChangeNotifier {
           if (id == 'cacheComments') cacheComments = value != false;
           if (id == 'dark') dark.value = value != false;
           if (id == 'largePosters') largePosters = value == true;
+          if (id == 'placeholderStyle') {
+            placeholderStyle = PosterPlaceholderStyle.parse(value);
+          }
+          if (id == 'customPlaceholderPath' && value is String) {
+            customPlaceholderPath = value;
+          }
           if (id == 'startTab' &&
               value is int &&
               value >= 0 &&
@@ -163,6 +170,8 @@ class Library extends ChangeNotifier {
   final Directory? shaderDirectory;
   UpscaleMode upscale = UpscaleMode.off;
   bool hardwareDecode = true, cacheComments = true, largePosters = false;
+  PosterPlaceholderStyle placeholderStyle = PosterPlaceholderStyle.skeleton;
+  String customPlaceholderPath = '';
   static const tabLabels = ['首页', '搜索', '片库', '我的'];
   final dark = ValueNotifier(true);
 
@@ -183,6 +192,18 @@ class Library extends ChangeNotifier {
   void setLargePosters(bool large) {
     _write('device', 'largePosters', large);
     largePosters = large;
+    notifyListeners();
+  }
+
+  void setPlaceholderStyle(PosterPlaceholderStyle style) {
+    _write('device', 'placeholderStyle', style.name);
+    placeholderStyle = style;
+    notifyListeners();
+  }
+
+  void setCustomPlaceholderPath(String path) {
+    _write('device', 'customPlaceholderPath', path);
+    customPlaceholderPath = path;
     notifyListeners();
   }
 

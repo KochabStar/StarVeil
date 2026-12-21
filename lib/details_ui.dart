@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import 'bangumi.dart';
+import 'placeholder_card.dart';
 import 'posters.dart';
 import 'theme.dart';
 
@@ -67,10 +68,17 @@ class DetailsHero extends StatelessWidget {
                             cover,
                             fit: BoxFit.cover,
                             filterQuality: FilterQuality.low,
-                            errorBuilder: (_, _, _) =>
-                                CustomPaint(painter: Coast(seed)),
+                            errorBuilder: (_, _, _) => PosterPlaceholder(
+                              variant: seed,
+                              portrait: false,
+                              title: title,
+                            ),
                           )
-                        : CustomPaint(painter: Coast(seed)),
+                        : PosterPlaceholder(
+                            variant: seed,
+                            portrait: false,
+                            title: title,
+                          ),
                   ),
                 ),
               ),
@@ -144,7 +152,12 @@ class DetailsHero extends StatelessWidget {
                                   ),
                                 ],
                               ),
-                              child: Poster(seed, cover: cover, online: online),
+                              child: Poster(
+                                seed,
+                                cover: cover,
+                                online: online,
+                                title: title,
+                              ),
                             ),
                           ),
                           SizedBox(width: compact ? 14 : 22),

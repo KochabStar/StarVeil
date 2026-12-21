@@ -7,6 +7,7 @@ import 'package:starveil/bangumi.dart';
 import 'package:starveil/catalog.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
+import 'package:starveil/placeholder_card.dart';
 import 'package:starveil/theme.dart';
 
 void main() {
@@ -188,4 +189,50 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('侧边栏始终保持 Kazumi 选中态标签与一致图标，占位卡片支持多风格实时切换', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+
+    final railHome = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect(railHome.labelType, NavigationRailLabelType.selected);
+    expect(find.byIcon(Icons.trending_up_rounded), findsNothing);
+    expect(find.byIcon(Icons.favorite_outline_rounded), findsNothing);
+
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    final railMine = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect(railMine.labelType, NavigationRailLabelType.selected);
+
+    await tester.tap(find.text('外观'));
+    await tester.pumpAndSettle();
+    expect(find.text('封面占位与加载卡片'), findsOneWidget);
+    for (final style in PosterPlaceholderStyle.values) {
+      expect(find.text(style.label), findsOneWidget);
+    }
+    await tester.ensureVisible(find.text('极光柔光'));
+    await tester.tap(find.text('极光柔光'));
+    await tester.pumpAndSettle();
+    expect(lib.placeholderStyle, PosterPlaceholderStyle.aurora);
+
+    await tester.ensureVisible(find.text('标题字标'));
+    await tester.tap(find.text('标题字标'));
+    await tester.pumpAndSettle();
+    expect(lib.placeholderStyle, PosterPlaceholderStyle.monogram);
+
+    await tester.ensureVisible(find.text('纯色留白'));
+    await tester.tap(find.text('纯色留白'));
+    await tester.pumpAndSettle();
+    expect(lib.placeholderStyle, PosterPlaceholderStyle.minimal);
+
+    await tester.ensureVisible(find.text('经典海景'));
+    await tester.tap(find.text('经典海景'));
+    await tester.pumpAndSettle();
+    expect(lib.placeholderStyle, PosterPlaceholderStyle.coast);
+    expect(tester.takeException(), isNull);
+  });
 }

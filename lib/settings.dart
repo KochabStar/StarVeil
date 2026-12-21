@@ -1,3 +1,4 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'backup_ui.dart';
@@ -6,6 +7,7 @@ import 'comment_panel.dart';
 import 'danmaku.dart';
 import 'enhancement.dart';
 import 'library.dart';
+import 'placeholder_card.dart';
 import 'playback_options.dart';
 import 'subscriptions.dart';
 import 'theme.dart';
@@ -401,6 +403,60 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: lib.setLargePosters,
           ),
         ]),
+        _Group('封面占位与加载卡片', [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '无封面或图片加载期间显示的卡片样式，切换后立即生效。',
+                  style: TextStyle(fontSize: 13, color: context.muted),
+                ),
+                const SizedBox(height: 12),
+                _PlaceholderStylePicker(
+                  selected: lib.placeholderStyle,
+                  customImagePath: lib.customPlaceholderPath,
+                  onSelect: (style) async {
+                    if (style == PosterPlaceholderStyle.custom &&
+                        lib.customPlaceholderPath.isEmpty) {
+                      await pickCustomPlaceholder();
+                      return;
+                    }
+                    lib.setPlaceholderStyle(style);
+                  },
+                ),
+              ],
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.image_outlined),
+            title: const Text('选择自定义占位图片'),
+            subtitle: Text(
+              lib.customPlaceholderPath.isEmpty
+                  ? '支持 PNG / JPG / WebP 本地图片'
+                  : lib.customPlaceholderPath,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: lib.customPlaceholderPath.isNotEmpty
+                ? IconButton(
+                    tooltip: '清除自定义图片',
+                    onPressed: () {
+                      lib.setCustomPlaceholderPath('');
+                      if (lib.placeholderStyle ==
+                          PosterPlaceholderStyle.custom) {
+                        lib.setPlaceholderStyle(
+                          PosterPlaceholderStyle.skeleton,
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.close_rounded),
+                  )
+                : const Icon(Icons.chevron_right_rounded),
+            onTap: pickCustomPlaceholder,
+          ),
+        ]),
       ],
       SettingsSection.sync => [
         _Group('追番与进度', [
@@ -446,6 +502,20 @@ class _SettingsPageState extends State<SettingsPage> {
 
   void open(Widget page) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+
+  Future<void> pickCustomPlaceholder() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: '图片文件',
+          extensions: ['png', 'jpg', 'jpeg', 'webp'],
+        ),
+      ],
+    );
+    if (!mounted || file == null || file.path.isEmpty) return;
+    lib.setCustomPlaceholderPath(file.path);
+    lib.setPlaceholderStyle(PosterPlaceholderStyle.custom);
+  }
 
   Future<void> resetPlayback() async {
     final ok = await showDialog<bool>(
@@ -571,5 +641,124 @@ class _Group extends StatelessWidget {
         ),
       ],
     ],
+  );
+}
+
+class _PlaceholderStylePicker extends StatelessWidget {
+  const _PlaceholderStylePicker({
+    required this.selected,
+    required this.customImagePath,
+    required this.onSelect,
+  });
+
+  final PosterPlaceholderStyle selected;
+  final String customImagePath;
+  final ValueChanged<PosterPlaceholderStyle> onSelect;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 12,
+    runSpacing: 12,
+    children: [
+      for (final style in PosterPlaceholderStyle.values)
+        _PlaceholderPreviewTile(
+          style: style,
+          selected: style == selected,
+          customImagePath: customImagePath,
+          onTap: () => onSelect(style),
+        ),
+    ],
+  );
+}
+
+class _PlaceholderPreviewTile extends StatelessWidget {
+  const _PlaceholderPreviewTile({
+    required this.style,
+    required this.selected,
+    required this.customImagePath,
+    required this.onTap,
+  });
+
+  final PosterPlaceholderStyle style;
+  final bool selected;
+  final String customImagePath;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 96,
+    child: Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: selected
+                        ? context.mint
+                        : context.palette.outlineVariant.withValues(alpha: .35),
+                    width: selected ? 2.2 : 1,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: AspectRatio(
+                  aspectRatio: .72,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      PosterPlaceholder(
+                        variant: style.index + 2,
+                        portrait: true,
+                        title: '星幕',
+                        style: style,
+                        customImagePath: customImagePath,
+                      ),
+                      if (selected)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: BoxDecoration(
+                              color: context.mint,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.check_rounded,
+                              size: 14,
+                              color: context.palette.onPrimary,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                style.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? context.mint : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
   );
 }

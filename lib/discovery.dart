@@ -124,13 +124,23 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
             child: PosterList(
               large: widget.lib.largePosters,
               controller: scroll,
-              itemCount: loading || failed ? 0 : items.length,
+              itemCount: loading
+                  ? 12
+                  : failed
+                  ? 0
+                  : items.length,
               itemBuilder: (context, i) {
+                if (loading) return PosterSkeletonCard(seed: i + 1);
                 final s = items[i];
                 final available = playable.contains(s.work);
                 return PosterCard(
                   title: s.title,
-                  poster: Poster(s.id, cover: s.cover, online: true),
+                  poster: Poster(
+                    s.id,
+                    cover: s.cover,
+                    online: true,
+                    title: s.title,
+                  ),
                   badge: tab == BrowseTab.ranking && s.rank > 0
                       ? '#${s.rank}'
                       : null,
@@ -624,7 +634,12 @@ class _SubjectPanelState extends State<SubjectPanel> {
                 children: [
                   SizedBox(
                     width: compact ? 100 : 160,
-                    child: Poster(s.id, cover: s.cover, online: true),
+                    child: Poster(
+                      s.id,
+                      cover: s.cover,
+                      online: true,
+                      title: s.title,
+                    ),
                   ),
                   const SizedBox(width: 16),
                   Expanded(

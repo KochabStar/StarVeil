@@ -2,6 +2,7 @@ import 'dart:math' show max, min;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'placeholder_card.dart';
 import 'theme.dart';
 
 /// 按行延迟构建，行高随本行最长的标题和附加信息变化。
@@ -30,7 +31,7 @@ class PosterList extends StatelessWidget {
       final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
       final available = max(0.0, box.maxWidth - inset * 2);
       final target =
-          (wide ? 148 : 108) * (large ? 1.35 : 1) * scale.clamp(1.0, 2.0);
+          (wide ? 142 : 108) * (large ? 1.35 : 1) * scale.clamp(1.0, 2.0);
       final columns = ((available + gap) / target).floor().clamp(
         1,
         wide ? 7 : 4,
@@ -93,14 +94,16 @@ class _PosterCardState extends State<PosterCard> {
   Widget build(BuildContext context) {
     final borderColor = hovered
         ? context.mint.withValues(alpha: .65)
-        : context.palette.outlineVariant.withValues(alpha: .22);
+        : Colors.transparent;
     return MouseRegion(
       onEnter: (_) => setState(() => hovered = true),
       onExit: (_) => setState(() => hovered = false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         decoration: BoxDecoration(
-          color: context.panel,
+          color: hovered
+              ? context.palette.surfaceContainerLow
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: borderColor),
         ),
@@ -116,9 +119,7 @@ class _PosterCardState extends State<PosterCard> {
                 Stack(
                   children: [
                     ClipRRect(
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(13),
-                      ),
+                      borderRadius: BorderRadius.circular(12),
                       child: AnimatedScale(
                         scale: hovered ? 1.03 : 1.0,
                         duration: const Duration(milliseconds: 180),
@@ -173,11 +174,11 @@ class _PosterCardState extends State<PosterCard> {
                   ],
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 3),
+                  padding: const EdgeInsets.fromLTRB(5, 7, 5, 2),
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                       minHeight:
-                          MediaQuery.textScalerOf(context).scale(13.5) * 2.65,
+                          MediaQuery.textScalerOf(context).scale(13.5) * 2.55,
                     ),
                     child: Text(
                       widget.title,
@@ -185,14 +186,14 @@ class _PosterCardState extends State<PosterCard> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 13.5,
-                        height: 1.32,
-                        fontWeight: FontWeight.w600,
+                        height: 1.3,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  padding: const EdgeInsets.fromLTRB(5, 0, 5, 6),
                   child: DefaultTextStyle.merge(
                     style: TextStyle(fontSize: 11.5, color: context.muted),
                     child: widget.subtitle,
@@ -207,11 +208,67 @@ class _PosterCardState extends State<PosterCard> {
   }
 }
 
+class PosterSkeletonCard extends StatelessWidget {
+  const PosterSkeletonCard({super.key, this.seed = 0});
+
+  final int seed;
+
+  @override
+  Widget build(BuildContext context) {
+    final bar = context.palette.onSurface.withValues(alpha: .08);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: AspectRatio(
+            aspectRatio: .7,
+            child: PosterPlaceholder(variant: seed, portrait: true),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(5, 9, 5, 4),
+          child: FractionallySizedBox(
+            widthFactor: .84,
+            child: Container(
+              height: 12,
+              decoration: BoxDecoration(
+                color: bar,
+                borderRadius: BorderRadius.circular(6),
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(5, 2, 5, 8),
+          child: FractionallySizedBox(
+            widthFactor: .52,
+            child: Container(
+              height: 10,
+              decoration: BoxDecoration(
+                color: bar,
+                borderRadius: BorderRadius.circular(5),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class Poster extends StatelessWidget {
-  const Poster(this.variant, {super.key, this.cover = '', this.online = false});
+  const Poster(
+    this.variant, {
+    super.key,
+    this.cover = '',
+    this.online = false,
+    this.title = '',
+  });
   final int variant;
   final String cover;
   final bool online;
+  final String title;
 
   @override
   Widget build(BuildContext context) => ClipRRect(
@@ -221,7 +278,7 @@ class Poster extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          CustomPaint(painter: Coast(variant, portrait: true)),
+          PosterPlaceholder(variant: variant, portrait: true, title: title),
           if (cover.isNotEmpty)
             Image(
               image: online
@@ -229,6 +286,15 @@ class Poster extends StatelessWidget {
                   : _CachedCover(cover),
               fit: BoxFit.cover,
               excludeFromSemantics: true,
+              frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                if (wasSynchronouslyLoaded) return child;
+                return AnimatedOpacity(
+                  opacity: frame == null ? 0 : 1,
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  child: child,
+                );
+              },
               errorBuilder: (_, _, _) => const SizedBox.shrink(),
             ),
         ],

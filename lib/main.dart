@@ -23,6 +23,7 @@ import 'home_ui.dart';
 import 'library.dart';
 import 'local_videos.dart';
 import 'my_page.dart';
+import 'placeholder_card.dart';
 import 'player.dart';
 import 'posters.dart';
 import 'rule_editor.dart';
@@ -152,6 +153,14 @@ class StarVeil extends StatelessWidget {
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      builder: (context, child) => ListenableBuilder(
+        listenable: library,
+        builder: (context, _) => PosterPlaceholderScope(
+          style: library.placeholderStyle,
+          customImagePath: library.customPlaceholderPath,
+          child: child ?? const SizedBox.shrink(),
+        ),
+      ),
       home: Home(library),
     ),
   );
@@ -325,11 +334,13 @@ class _HomeState extends State<Home> {
   late int tab = lib.startTab;
   _Shelf shelfTab = _Shelf.favorites;
   String filter = '';
+  final homeScroll = ScrollController();
+  bool showTopButton = false;
   Library get lib => widget.lib;
   static const labels = Library.tabLabels;
   static const icons = [
     Icons.home_outlined,
-    Icons.search,
+    Icons.search_outlined,
     Icons.video_library_outlined,
     Icons.settings_outlined,
   ];
@@ -340,6 +351,26 @@ class _HomeState extends State<Home> {
     Icons.settings_rounded,
   ];
   int previous = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    homeScroll.addListener(_onHomeScroll);
+  }
+
+  @override
+  void dispose() {
+    homeScroll.removeListener(_onHomeScroll);
+    homeScroll.dispose();
+    super.dispose();
+  }
+
+  void _onHomeScroll() {
+    final next = homeScroll.hasClients && homeScroll.offset > 240;
+    if (next != showTopButton && mounted) {
+      setState(() => showTopButton = next);
+    }
+  }
   void select(int i) => setState(() {
     if (tab != 3) previous = tab;
     tab = i;
@@ -438,6 +469,19 @@ class _HomeState extends State<Home> {
         ],
       );
       return Scaffold(
+        backgroundColor: wide ? context.palette.surfaceContainer : null,
+        floatingActionButton: tab == 0 && showTopButton
+            ? FloatingActionButton.small(
+                heroTag: 'home-scroll-top',
+                tooltip: '回到顶部',
+                onPressed: () => homeScroll.animateTo(
+                  0,
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOut,
+                ),
+                child: const Icon(Icons.arrow_upward_rounded),
+              )
+            : null,
         bottomNavigationBar: wide
             ? null
             : NavigationBar(
@@ -458,6 +502,7 @@ class _HomeState extends State<Home> {
               if (wide)
                 NavigationRail(
                   minWidth: 80,
+                  backgroundColor: context.palette.surfaceContainer,
                   groupAlignment: 1,
                   leading: IconButton.filled(
                     style: IconButton.styleFrom(
@@ -475,19 +520,11 @@ class _HomeState extends State<Home> {
                   scrollable: true,
                   selectedIndex: tab,
                   onDestinationSelected: select,
-                  labelType: mine
-                      ? NavigationRailLabelType.selected
-                      : NavigationRailLabelType.all,
+                  labelType: NavigationRailLabelType.selected,
                   destinations: [
                     for (var i = 0; i < labels.length; i++)
                       NavigationRailDestination(
-                        icon: Icon(
-                          i == 1
-                              ? Icons.trending_up_rounded
-                              : i == 2
-                              ? Icons.favorite_outline_rounded
-                              : icons[i],
-                        ),
+                        icon: Icon(icons[i]),
                         selectedIcon: Icon(selectedIcons[i]),
                         label: Text(labels[i]),
                       ),
@@ -495,40 +532,51 @@ class _HomeState extends State<Home> {
                 ),
               Expanded(
                 key: const ValueKey('pages'),
-                child: Column(
-                  children: [
-                    SizedBox(height: bar.preferredSize.height, child: bar),
-                    Expanded(
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: mine ? double.infinity : 1180,
-                          ),
-                          child: IndexedStack(
-                            index: tab,
-                            children: [
-                              home(follows),
-                              SearchPage(lib),
-                              shelf(follows),
-                              if (mine)
-                                MyPage(
-                                  lib,
-                                  open: (section) => showSettings(
-                                    context,
+                child: Material(
+                  color: context.paper,
+                  borderRadius: wide
+                      ? const BorderRadius.only(
+                          topLeft: Radius.circular(16),
+                          bottomLeft: Radius.circular(16),
+                        )
+                      : BorderRadius.zero,
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: [
+                      SizedBox(height: bar.preferredSize.height, child: bar),
+                      Expanded(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: mine ? double.infinity : 1180,
+                            ),
+                            child: IndexedStack(
+                              index: tab,
+                              children: [
+                                home(follows),
+                                SearchPage(lib),
+                                shelf(follows),
+                                if (mine)
+                                  MyPage(
                                     lib,
-                                    initial: section,
-                                  ),
-                                  history: history,
-                                  downloads: () => showDownloads(context, lib),
-                                )
-                              else
-                                const SizedBox.shrink(),
-                            ],
+                                    open: (section) => showSettings(
+                                      context,
+                                      lib,
+                                      initial: section,
+                                    ),
+                                    history: history,
+                                    downloads: () =>
+                                        showDownloads(context, lib),
+                                  )
+                                else
+                                  const SizedBox.shrink(),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -546,6 +594,7 @@ class _HomeState extends State<Home> {
     return _Works(
       lib,
       works,
+      controller: homeScroll,
       header: [
         HomeDiscoveryStrip(onOpen: (t) => discover(context, lib, t)),
         const SizedBox(height: 14),
@@ -734,14 +783,17 @@ class _Works extends StatelessWidget {
     this.works, {
     required this.header,
     this.localOnly = false,
+    this.controller,
   });
   final bool localOnly;
   final Library lib;
   final List<Binding> works;
   final List<Widget> header;
+  final ScrollController? controller;
 
   @override
   Widget build(BuildContext context) => PosterList(
+    controller: controller,
     large: lib.largePosters,
     header: header,
     itemCount: works.length,
@@ -769,6 +821,7 @@ class _Works extends StatelessWidget {
         poster: Poster(
           subject?.id ?? b.title.hashCode,
           cover: subject?.cover ?? '',
+          title: b.title,
         ),
         badge: badge,
         progress: ratio,

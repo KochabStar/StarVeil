@@ -7,6 +7,7 @@ import 'bangumi.dart';
 import 'catalog.dart';
 import 'discovery.dart';
 import 'library.dart';
+import 'placeholder_card.dart';
 import 'posters.dart';
 import 'theme.dart';
 
@@ -130,21 +131,21 @@ class _DiscoveryTileState extends State<_DiscoveryTile> {
           child: InkWell(
             onTap: widget.onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               child: Row(
                 children: [
                   Container(
-                    width: 38,
-                    height: 38,
+                    width: 32,
+                    height: 32,
                     decoration: BoxDecoration(
                       color: context.palette.primaryContainer.withValues(
                         alpha: .65,
                       ),
-                      borderRadius: BorderRadius.circular(11),
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(widget.icon, size: 19, color: context.mint),
+                    child: Icon(widget.icon, size: 17, color: context.mint),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -155,23 +156,22 @@ class _DiscoveryTileState extends State<_DiscoveryTile> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 14,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(height: 2),
                         Text(
                           widget.subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: context.muted),
+                          style: TextStyle(fontSize: 11.5, color: context.muted),
                         ),
                       ],
                     ),
                   ),
                   Icon(
                     Icons.chevron_right_rounded,
-                    size: 18,
+                    size: 17,
                     color: context.muted,
                   ),
                 ],
@@ -225,7 +225,7 @@ class HomeHeroCard extends StatelessWidget {
             1.0,
           );
     return ClipRRect(
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(18),
       child: LayoutBuilder(
         builder: (context, box) {
           final compact = box.maxWidth < 540;
@@ -236,7 +236,11 @@ class HomeHeroCard extends StatelessWidget {
                   imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
                   child: Transform.scale(
                     scale: 1.15,
-                    child: CustomPaint(painter: Coast(seed)),
+                    child: PosterPlaceholder(
+                      variant: seed,
+                      portrait: false,
+                      title: w?.line.title ?? '',
+                    ),
                   ),
                 ),
               ),
@@ -251,9 +255,9 @@ class HomeHeroCard extends StatelessWidget {
                           ? Alignment.topCenter
                           : Alignment.centerRight,
                       colors: [
-                        tint.withValues(alpha: dark ? .94 : .95),
-                        tint.withValues(alpha: dark ? .78 : .82),
-                        tint.withValues(alpha: dark ? .45 : .40),
+                        tint.withValues(alpha: dark ? .92 : .94),
+                        tint.withValues(alpha: dark ? .76 : .80),
+                        tint.withValues(alpha: dark ? .45 : .42),
                       ],
                       stops: const [0, .58, 1],
                     ),
@@ -261,13 +265,13 @@ class HomeHeroCard extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: EdgeInsets.all(compact ? 18 : 24),
+                padding: EdgeInsets.all(compact ? 16 : 20),
                 child: w != null
                     ? Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           SizedBox(
-                            width: compact ? 78 : 104,
+                            width: compact ? 74 : 96,
                             child: DecoratedBox(
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(12),
@@ -279,7 +283,11 @@ class HomeHeroCard extends StatelessWidget {
                                   ),
                                 ],
                               ),
-                              child: Poster(seed, cover: cover),
+                              child: Poster(
+                                seed,
+                                cover: cover,
+                                title: w.line.title,
+                              ),
                             ),
                           ),
                           SizedBox(width: compact ? 14 : 22),
