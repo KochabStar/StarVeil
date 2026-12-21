@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/bangumi.dart';
+import 'package:starveil/catalog.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 import 'package:starveil/theme.dart';
@@ -124,6 +127,64 @@ void main() {
       await tester.tap(find.text('选集'));
       await tester.pumpAndSettle();
       expect(find.text('标签'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final size in [const Size(1280, 800), const Size(360, 760)]) {
+    testWidgets('首页展示发现入口、续播横幅进度与海报角标，且冷启动不自动联网（${size.width.round()}px）', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var requests = 0;
+      final lib = Library(
+        sqlite3.openInMemory(),
+        bangumiRequest: (_, _) async {
+          requests++;
+          return {};
+        },
+      );
+      addTearDown(lib.dispose);
+      final s = Source.parse(
+        jsonEncode({
+          'id': 'home-ui',
+          'name': '测试源',
+          'version': 1,
+          'items': [
+            {
+              'id': 'ep1',
+              'title': 'FX战士久留美',
+              'series': 'fx',
+              'episode': 3,
+              'cut': 'tv',
+              'kind': 'regular',
+              'url': 'https://example.org/fx/3.mp4',
+            },
+          ],
+        }),
+      );
+      lib.install(s);
+      lib.record(
+        Watch(
+          s.items.single.item,
+          s.items.single,
+          const Duration(minutes: 10),
+          const Duration(minutes: 24),
+          false,
+        ),
+      );
+      await tester.pumpWidget(StarVeil(lib));
+      await tester.pumpAndSettle();
+      expect(requests, 0);
+      expect(find.text('新番时间表'), findsOneWidget);
+      expect(find.text('动画排行榜'), findsOneWidget);
+      expect(find.text('Bangumi 搜番'), findsOneWidget);
+      expect(find.text('继续观看'), findsOneWidget);
+      expect(find.text('10:00 / 24:00'), findsOneWidget);
+      expect(find.text('剩余 14 分钟'), findsOneWidget);
+      expect(find.text('我的番剧'), findsOneWidget);
+      expect(find.text('第 3 集'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   }

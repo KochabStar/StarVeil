@@ -63,7 +63,7 @@ class PosterList extends StatelessWidget {
   );
 }
 
-class PosterCard extends StatelessWidget {
+class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
     required this.title,
@@ -72,6 +72,7 @@ class PosterCard extends StatelessWidget {
     required this.onTap,
     this.onPlay,
     this.badge,
+    this.progress,
   });
   final String title;
   final Poster poster;
@@ -79,83 +80,131 @@ class PosterCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onPlay;
   final String? badge;
+  final double? progress;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: context.panel,
-    clipBehavior: Clip.antiAlias,
-    borderRadius: BorderRadius.circular(12),
-    child: InkWell(
-      onTap: onTap,
-      onLongPress: onPlay,
-      child: Stack(
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              poster,
-              Padding(
-                padding: const EdgeInsets.fromLTRB(5, 6, 5, 3),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: MediaQuery.textScalerOf(context).scale(14) * 2.7,
-                  ),
-                  child: Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      height: 1.35,
-                      fontWeight: FontWeight.w600,
+  State<PosterCard> createState() => _PosterCardState();
+}
+
+class _PosterCardState extends State<PosterCard> {
+  bool hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = hovered
+        ? context.mint.withValues(alpha: .65)
+        : context.palette.outlineVariant.withValues(alpha: .22);
+    return MouseRegion(
+      onEnter: (_) => setState(() => hovered = true),
+      onExit: (_) => setState(() => hovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        decoration: BoxDecoration(
+          color: context.panel,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: borderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            onLongPress: widget.onPlay,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(13),
+                      ),
+                      child: AnimatedScale(
+                        scale: hovered ? 1.03 : 1.0,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOut,
+                        child: widget.poster,
+                      ),
                     ),
-                  ),
+                    if (widget.badge != null)
+                      Positioned(
+                        top: 7,
+                        left: 7,
+                        right: 7,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: const Color(0xd9152217),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              child: Text(
+                                widget.badge!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (widget.progress case final value?
+                        when value > 0 && value < 1)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: value.clamp(0.0, 1.0),
+                          minHeight: 3.5,
+                          backgroundColor: Colors.black45,
+                          valueColor: AlwaysStoppedAnimation(context.mint),
+                        ),
+                      ),
+                  ],
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(5, 0, 5, 7),
-                child: DefaultTextStyle.merge(
-                  style: TextStyle(fontSize: 12, color: context.muted),
-                  child: subtitle,
-                ),
-              ),
-            ],
-          ),
-          if (badge != null)
-            Positioned(
-              top: 6,
-              left: 6,
-              right: 6,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0xcf18261a),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 3),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight:
+                          MediaQuery.textScalerOf(context).scale(13.5) * 2.65,
                     ),
                     child: Text(
-                      badge!,
-                      maxLines: 1,
+                      widget.title,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
+                        fontSize: 13.5,
+                        height: 1.32,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ),
-              ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: DefaultTextStyle.merge(
+                    style: TextStyle(fontSize: 11.5, color: context.muted),
+                    child: widget.subtitle,
+                  ),
+                ),
+              ],
             ),
-        ],
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class Poster extends StatelessWidget {

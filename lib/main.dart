@@ -1,4 +1,3 @@
-import 'dart:math' show max;
 import 'dart:io';
 
 import 'download_ui.dart';
@@ -20,6 +19,7 @@ import 'details_ui.dart';
 import 'discovery.dart';
 import 'follow.dart';
 import 'follow_ui.dart';
+import 'home_ui.dart';
 import 'library.dart';
 import 'local_videos.dart';
 import 'my_page.dart';
@@ -547,144 +547,82 @@ class _HomeState extends State<Home> {
       lib,
       works,
       header: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            for (final t in BrowseTab.values)
-              FilledButton.tonal(
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 13),
-                  minimumSize: const Size(48, 36),
-                ),
-                onPressed: () => discover(context, lib, t),
-                child: Text(['新番时间表', '动画排行榜', 'Bangumi 搜番'][t.index]),
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
+        HomeDiscoveryStrip(onOpen: (t) => discover(context, lib, t)),
+        const SizedBox(height: 14),
         if (w != null || works.isEmpty)
-          BannerArt(
-            color: w?.line.title.hashCode ?? 1,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (w != null) ...[
-                  Text(
-                    w.line.label,
-                    style: TextStyle(
-                      color: context.mint,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                ],
-                Text(
-                  w?.line.title ?? '从一个视频开始',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    height: 1.3,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                if (w != null) ...[
-                  Text('${clock(w.position)}  /  ${clock(w.duration)}'),
-                  const SizedBox(height: 8),
-                  LinearProgressIndicator(
-                    value:
-                        w.position.inMilliseconds /
-                        max(1, w.duration.inMilliseconds),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ] else
-                  Text(
-                    '打开本地视频，或从时间表里选一部新番。',
-                    style: TextStyle(color: context.muted),
-                  ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (w != null) ...[
-                      FilledButton.icon(
-                        onPressed: () => resume(context, lib, w),
-                        icon: const Icon(Icons.play_arrow_rounded),
-                        label: const Text('继续观看'),
-                      ),
-                      OutlinedButton(
-                        onPressed: () =>
-                            showPage(context, Details(lib, w.line)),
-                        child: const Text('查看详情'),
-                      ),
-                    ] else ...[
-                      FilledButton.icon(
-                        onPressed: () => openVideo(context, lib),
-                        icon: const Icon(Icons.folder_open),
-                        label: const Text('打开文件'),
-                      ),
-                      OutlinedButton(
-                        onPressed: () => lib.sources.isEmpty
-                            ? importSource(context, lib)
-                            : select(1),
-                        child: Text(lib.sources.isEmpty ? '添加来源' : '搜索作品'),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-          ),
-        if (works.isNotEmpty)
-          Wrap(
-            spacing: 8,
-            children: [
-              TextButton.icon(
-                onPressed: () => openVideo(context, lib),
-                icon: const Icon(Icons.folder_open),
-                label: const Text('打开文件'),
-              ),
-              TextButton.icon(
-                onPressed: () => importSource(context, lib),
-                icon: const Icon(Icons.add),
-                label: const Text('添加来源'),
-              ),
-            ],
+          HomeHeroCard(
+            resume: w,
+            hasSources: lib.sources.isNotEmpty,
+            onResume: () => resume(context, lib, w!),
+            onDetails: () => showPage(context, Details(lib, w!.line)),
+            onOpenFile: () => openVideo(context, lib),
+            onSecondaryEmpty: () => lib.sources.isEmpty
+                ? importSource(context, lib)
+                : select(1),
           ),
         if (reminders.isNotEmpty) ...[
-          const Section('追更提醒'),
-          for (final status in reminders.take(3)) followCard(status),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
+          SectionHeader(
+            '追更提醒',
+            count: reminders.length,
+            trailing: TextButton.icon(
               onPressed: () => setState(() {
                 tab = 2;
                 shelfTab = _Shelf.follows;
               }),
               label: Text('全部追更（${follows.length}）'),
-              icon: const Icon(Icons.chevron_right),
+              icon: const Icon(Icons.chevron_right_rounded, size: 18),
+              iconAlignment: IconAlignment.end,
             ),
           ),
+          for (final status in reminders.take(3)) followCard(status),
         ],
         if (works.isNotEmpty)
-          const Section('我的番剧')
-        else ...[
-          const Section('开始追番'),
-          ListTile(
-            tileColor: context.panel,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+          SectionHeader(
+            '我的番剧',
+            count: works.length,
+            trailing: Wrap(
+              spacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: () => openVideo(context, lib),
+                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                  label: const Text('打开文件'),
+                ),
+                TextButton.icon(
+                  onPressed: () => importSource(context, lib),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('添加来源'),
+                ),
+              ],
             ),
-            leading: Icon(Icons.playlist_add, color: context.mint),
-            title: const Text('管理番剧来源'),
-            subtitle: const Text('导入规则或添加订阅，搜索番剧并选集'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () =>
-                showSettings(context, lib, initial: SettingsSection.sources),
+          )
+        else ...[
+          const SectionHeader('开始追番'),
+          Material(
+            color: context.palette.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(16),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: context.palette.primaryContainer.withValues(
+                    alpha: .7,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.playlist_add_rounded, color: context.mint),
+              ),
+              title: const Text(
+                '管理番剧来源',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text('导入规则或添加订阅，搜索番剧并选集'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () =>
+                  showSettings(context, lib, initial: SettingsSection.sources),
+            ),
           ),
         ],
       ],
@@ -814,12 +752,26 @@ class _Works extends StatelessWidget {
             lib.favorites[b.work]?.data['subject'] ??
             lib.follows[b.work]?.ref.data['subject'],
       );
+      final watch = lib.resume(b.work);
+      final ratio = watch == null || watch.duration <= Duration.zero
+          ? null
+          : (watch.position.inMilliseconds / watch.duration.inMilliseconds)
+                .clamp(0.0, 1.0);
+      final badge = watch == null
+          ? null
+          : switch (watch.line.kind) {
+              'regular' => '第 ${watch.line.number} 集',
+              'special' => 'SP${watch.line.number}',
+              _ => null,
+            };
       return PosterCard(
         title: b.title,
         poster: Poster(
           subject?.id ?? b.title.hashCode,
           cover: subject?.cover ?? '',
         ),
+        badge: badge,
+        progress: ratio,
         subtitle: Text(
           [
             if (b.year != null) '${b.year}',
