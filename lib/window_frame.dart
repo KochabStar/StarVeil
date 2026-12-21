@@ -7,6 +7,41 @@ import 'package:material_ui/material_ui.dart';
 
 const _channel = MethodChannel('app.starveil/window');
 
+class WindowDragArea extends StatelessWidget {
+  const WindowDragArea({super.key, required this.child, this.height});
+  final Widget child;
+  final double? height;
+
+  @override
+  Widget build(BuildContext context) =>
+      defaultTargetPlatform == TargetPlatform.windows
+      ? GestureDetector(
+          key: const ValueKey('window-drag-area'),
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onPanStart: (_) => _invoke('drag'),
+          onDoubleTap: () => _invoke('maximize'),
+          onSecondaryTapUp: (_) => _invoke('menu'),
+          child: SizedBox(
+            height: height,
+            width: double.infinity,
+            child: Align(alignment: Alignment.centerLeft, child: child),
+          ),
+        )
+      : child;
+}
+
+class WindowControlButtons extends StatelessWidget {
+  const WindowControlButtons({super.key, this.foregroundColor});
+  final Color? foregroundColor;
+
+  @override
+  Widget build(BuildContext context) =>
+      defaultTargetPlatform == TargetPlatform.windows
+      ? _WindowButtons(foregroundColor: foregroundColor)
+      : const SizedBox.shrink();
+}
+
 // 使用页面原有工具栏，不额外占用一行高度。拖动区域与操作按钮分离。
 AppBar windowBar({
   required Widget title,
@@ -32,21 +67,10 @@ AppBar windowBar({
     scrolledUnderElevation: 0,
     leading: leading,
     bottom: bottom,
-    title: desktop
-        ? GestureDetector(
-            key: const ValueKey('window-drag-area'),
-            behavior: HitTestBehavior.opaque,
-            excludeFromSemantics: true,
-            onPanStart: (_) => _invoke('drag'),
-            onDoubleTap: () => _invoke('maximize'),
-            onSecondaryTapUp: (_) => _invoke('menu'),
-            child: SizedBox(
-              height: toolbarHeight ?? kToolbarHeight,
-              width: double.infinity,
-              child: Align(alignment: Alignment.centerLeft, child: title),
-            ),
-          )
-        : title,
+    title: WindowDragArea(
+      height: toolbarHeight ?? kToolbarHeight,
+      child: title,
+    ),
     actions: desktop
         ? [...?actions, _WindowButtons(foregroundColor: foregroundColor)]
         : actions,
