@@ -404,13 +404,22 @@ class _HomeState extends State<Home> {
               )
             : Row(
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: context.softMint,
-                    child: Icon(
-                      Icons.auto_awesome_rounded,
-                      color: context.mint,
-                      size: 21,
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/icon/app_icon.png',
+                      width: 34,
+                      height: 34,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => CircleAvatar(
+                        radius: 17,
+                        backgroundColor: context.softMint,
+                        child: Icon(
+                          Icons.auto_awesome_rounded,
+                          color: context.mint,
+                          size: 20,
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),

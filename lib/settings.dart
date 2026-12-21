@@ -554,10 +554,20 @@ class _SettingsPageState extends State<SettingsPage> {
       ],
       SettingsSection.about => [
         _Group('应用信息', [
-          const ListTile(
-            leading: Icon(Icons.auto_awesome_rounded),
-            title: Text('StarVeil'),
-            subtitle: Text('0.1.0+1 · 番剧播放器'),
+          ListTile(
+            leading: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset(
+                'assets/icon/app_icon.png',
+                width: 36,
+                height: 36,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) =>
+                    const Icon(Icons.auto_awesome_rounded),
+              ),
+            ),
+            title: const Text('StarVeil'),
+            subtitle: const Text('0.1.0+1 · 番剧播放器'),
           ),
           _Link(
             Icons.description_outlined,
