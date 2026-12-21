@@ -351,6 +351,7 @@ class CatalogRule {
         'title': title,
         'ref': ref,
         'season': data['season'] ?? 1,
+        'displaySeason': ?data['season'],
         'kind': 'entry',
         'number': 0,
         'cut': '',
@@ -465,6 +466,7 @@ class CatalogRule {
       }
     }
     final lines = <String, Binding>{};
+    final displaySeason = data['season'] ?? entry.displaySeason;
     final page = api ? chapterConfig['episodePage'] as Json? : null;
     for (final chapter in _chapters(doc, trace)) {
       final (road: i, episode: j, name: roadName, title: raw, :link) = chapter;
@@ -514,6 +516,7 @@ class CatalogRule {
         'cut': data['cut'] ?? '',
       });
       row.data['work'] = entry.work;
+      row.data['displaySeason'] = displaySeason;
       row.data['road'] = roadName.isEmpty ? '线路 ${i + 1}' : roadName;
       row.data['ref'] = ref;
       if (entry.data['manualKey'] != null) {

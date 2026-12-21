@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/catalog.dart';
@@ -7,6 +8,16 @@ import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 
 void main() {
+  testWidgets('目录插件未注册时提示更新应用，不误报片库占用', (tester) async {
+    await tester.pumpWidget(
+      LibraryStartup(() async => throw MissingPluginException('private.db')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('应用缺少目录插件'), findsOneWidget);
+    expect(find.textContaining('占用'), findsNothing);
+    expect(find.textContaining('private.db'), findsNothing);
+  });
+
   testWidgets('打开片库失败提供重试，错误页不显示本机路径或数据库内容', (tester) async {
     var attempts = 0;
     final lib = Library(sqlite3.openInMemory());

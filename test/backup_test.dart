@@ -142,7 +142,7 @@ void main() {
   test('人工关联和资料引用重启后可恢复，撤销不覆盖恢复后的观看进度', () async {
     final a = memoryLibrary();
     final s = fixture('xpath');
-    final ref = Subject.parse({'id': 37, 'name': '潮汐列车'})!.reference;
+    final ref = Subject.parse({'id': 37, 'name': '潮汐列车 第二季'})!.reference;
     a.install(s);
     a.favorite(ref);
     a.setFollowing(ref, true);
@@ -163,8 +163,11 @@ void main() {
     addTearDown(b.dispose);
     expect(b.favorites[ref.work]!.kind, 'subject');
     expect(b.seriesLinks[hit.key]!['work'], ref.work);
+    expect(b.seriesLinks[hit.key]!['displaySeason'], 2);
+    expect(b.resume()!.line.label, '第 2 季 · 第 1 集');
     expect(b.followStatuses.single.follow.id, ref.work);
     expect(await b.refresh(b.resume()!.line, read: read), isTrue);
+    expect(b.episodes(ref).first.info.displaySeason, 2);
     expect(b.episodes(ref).first.lines, isNotEmpty);
     b.record(watch(ep, seconds: 780));
     final undo = b.backupStore.previewUndo();

@@ -5,12 +5,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('Windows 默认启动能通过插件定位片库目录', (tester) async {
+    // 只验证目录插件，避免测试打开或写入用户的数据库。
+    final dir = await getApplicationSupportDirectory();
+    expect(dir.isAbsolute, isTrue);
+    expect(await dir.exists(), isTrue);
+  }, skip: !Platform.isWindows);
+
   testWidgets('Windows 无系统标题栏，最大化和还原保留应用操作区', (tester) async {
     const channel = MethodChannel('app.starveil/window');
     final lib = Library(sqlite3.openInMemory());

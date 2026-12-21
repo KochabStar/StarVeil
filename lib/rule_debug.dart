@@ -90,7 +90,7 @@ Future<int> _readHead(Uri uri) async {
   }
 }
 
-String _failure(RuleStep step, Object error) {
+String ruleFailureMessage(RuleStep step, Object error) {
   if (error is RuleAccessException) return error.message;
   if (error is TimeoutException) return '请求超时，请稍后重试';
   if (error is HandshakeException) return 'HTTPS 连接失败，请检查证书';
@@ -440,7 +440,7 @@ class RuleDebugger extends ChangeNotifier {
     } on _Cancelled {
       rethrow;
     } catch (error) {
-      return result(CheckState.failed, _failure(step, error));
+      return result(CheckState.failed, ruleFailureMessage(step, error));
     }
   }
 

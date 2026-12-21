@@ -4,6 +4,7 @@ import 'bangumi.dart';
 import 'catalog.dart';
 import 'library.dart';
 import 'posters.dart';
+import 'series_match.dart';
 import 'theme.dart';
 import 'window_frame.dart';
 
@@ -373,26 +374,112 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
     if (loaded) widget.onPlay();
   }
 
-  Future<void> search() async {
+  Future<void> changeKeyword() async {
+    final sources = widget.lib.searchable.toList();
+    if (sources.isEmpty) return;
+    var selected = sources.first;
+    var term = widget.work.title;
+    final aliases = SeriesTitles(widget.work).names.skip(1);
+    final keyword = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('换词搜索'),
+        scrollable: true,
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DropdownButtonFormField<Source>(
+                initialValue: selected,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: '仅搜索此来源'),
+                items: [
+                  for (final source in sources)
+                    DropdownMenuItem(value: source, child: Text(source.name)),
+                ],
+                onChanged: (s) {
+                  if (s != null) selected = s;
+                },
+              ),
+              TextFormField(
+                initialValue: term,
+                decoration: const InputDecoration(labelText: '站点关键词'),
+                onChanged: (value) => term = value,
+                onFieldSubmitted: (value) => Navigator.pop(c, value),
+              ),
+              if (aliases.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text('点按原名或别名直接搜索'),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final alias in aliases)
+                      ActionChip(
+                        label: Text(alias, overflow: TextOverflow.ellipsis),
+                        onPressed: () => Navigator.pop(c, alias),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, term),
+            child: const Text('搜索'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        keyword == null ||
+        keyword.trim().isEmpty ||
+        !widget.lib.current(selected)) {
+      return;
+    }
+    await search(source: selected, keyword: keyword.trim());
+  }
+
+  Future<void> search({Source? source, String? keyword}) async {
     if (busy) return;
     setState(() {
       busy = true;
       feedback = null;
     });
-    pending.clear();
+    pending.removeWhere((b) => source == null || b.source == source.id);
+    final candidates = <Binding>[];
+    final reasons = <String, int>{};
     final result = await widget.lib.findEpisodes(
       widget.work,
-      onCandidate: pending.add,
+      onlySource: source,
+      keyword: keyword,
+      onCandidate: candidates.add,
+      onFailure: (reason) =>
+          reasons.update(reason, (n) => n + 1, ifAbsent: () => 1),
     );
     if (!mounted) return;
+    final titles = SeriesTitles(widget.work);
+    final ranks = {for (final b in candidates) b: titles.rank(b.title)};
+    candidates.sort((a, b) => ranks[b]!.compareTo(ranks[a]!));
     setState(() {
+      pending.addAll(candidates);
       busy = false;
-      feedback = result.matched == 0
-          ? '未找到相同 Bangumi ID 的资源'
-          : '匹配到 ${result.matched} 条资源';
-      if (result.failures > 0) {
-        feedback = '$feedback · ${result.failures} 个来源连接失败';
-      }
+      feedback = [
+        if (result.matched > 0)
+          '匹配到 ${result.matched} 条资源'
+        else if (candidates.isNotEmpty)
+          '找到 ${candidates.length} 个候选，请核对季度与版本'
+        else if (result.failures == 0)
+          '未找到匹配资源，可换词搜索',
+        for (final reason in reasons.entries)
+          '${reason.value} 个来源 · ${reason.key}',
+      ].join('\n');
     });
     if (result.matched > 0) widget.onPlay();
   }
@@ -403,14 +490,24 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        OutlinedButton.icon(
-          onPressed: busy ? null : search,
-          icon: const Icon(Icons.manage_search),
-          label: Text(busy ? '正在查找…' : '查找来源并播放'),
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: busy ? null : search,
+              icon: const Icon(Icons.manage_search),
+              label: Text(busy ? '正在查找…' : '查找来源并播放'),
+            ),
+            TextButton(
+              onPressed: busy ? null : changeKeyword,
+              child: const Text('换词搜索'),
+            ),
+          ],
         ),
         const SizedBox(height: 6),
         Text(
-          feedback ?? '点击后将片名发送给 ${widget.lib.searchable.length} 个已启用的搜索来源。',
+          feedback ??
+              '查找时将片名发送给 ${widget.lib.searchable.length} 个已启用的搜索来源，未搜到时可能用简称或别名重试一次。',
           style: TextStyle(color: context.muted, fontSize: 13),
         ),
         for (final pair in widget.lib.seriesLinks.entries.where(
@@ -431,22 +528,24 @@ class _EpisodeLookupState extends State<EpisodeLookup> {
               child: const Text('解除关联'),
             ),
           ),
-        if (!busy &&
-            pending.isNotEmpty &&
-            widget.lib
-                .episodes(widget.work)
-                .every((ep) => ep.lines.isEmpty)) ...[
-          const Section('未标注 Bangumi ID · 请核对'),
-          for (final b in pending)
-            ListTile(
-              title: Text(b.title),
-              subtitle: Text(b.sourceName),
-              trailing: TextButton(
-                onPressed: () => link(b),
-                child: const Text('核对'),
+        if (!busy && pending.isNotEmpty)
+          for (final source in widget.lib.searchable)
+            if (pending.any((b) => b.source == source.id))
+              ExpansionTile(
+                key: ValueKey(source.id),
+                title: Text('${source.name} · 待核对'),
+                initiallyExpanded: pending.length <= 6,
+                children: [
+                  for (final b in pending.where((b) => b.source == source.id))
+                    ListTile(
+                      title: Text(b.title),
+                      trailing: TextButton(
+                        onPressed: () => link(b),
+                        child: const Text('核对'),
+                      ),
+                    ),
+                ],
               ),
-            ),
-        ],
       ],
     ),
   );
@@ -458,11 +557,13 @@ class SubjectPanel extends StatefulWidget {
     this.id, {
     super.key,
     this.initial,
+    this.onLoaded,
     required this.actions,
   });
   final Library lib;
   final int id;
   final Subject? initial;
+  final ValueChanged<Subject>? onLoaded;
   final Widget actions;
   @override
   State<SubjectPanel> createState() => _SubjectPanelState();
@@ -487,6 +588,7 @@ class _SubjectPanelState extends State<SubjectPanel> {
       );
       if (!mounted) return;
       info = result.data;
+      widget.onLoaded?.call(result.data);
       offline = result.offline;
     } on Exception {
       offline = true;

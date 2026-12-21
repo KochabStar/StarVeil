@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:html/dom.dart' as dom;
 
 import 'selectors.dart';
+import 'series_title.dart';
 
 part 'rule_request.dart';
 part 'rules.dart';
@@ -146,6 +147,13 @@ class Binding {
   String get url => data['url'];
   String get cut => data['cut'];
   int get season => data['season'];
+  // 季度是进度、追更和线路偏好键的一部分。片名推断只用于展示，兼容旧记录。
+  int get displaySeason =>
+      data['displaySeason'] ??
+      (season == 1 && source.startsWith('kazumi:')
+          ? titleSeason(title)
+          : null) ??
+      season;
   int get number => data['number'];
   String get kind => data['kind'];
   int? get year => data['year'];
@@ -170,7 +178,7 @@ class Binding {
     'file' => '本地视频',
     'special' => '特别篇 $number',
     'unknown' => data['raw'],
-    _ => '第 $season 季 · 第 $number 集',
+    _ => '第 $displaySeason 季 · 第 $number 集',
   };
   List get comments => data['comments'] ?? const [];
   bool sameCut(Binding other) =>

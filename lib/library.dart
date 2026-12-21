@@ -16,6 +16,8 @@ import 'bangumi.dart';
 import 'catalog.dart';
 import 'danmaku.dart';
 import 'follow.dart';
+import 'series_match.dart';
+import 'series_title.dart';
 
 class Watch {
   Watch(this.item, this.line, this.position, this.duration, this.done);
@@ -132,6 +134,8 @@ class Library extends ChangeNotifier {
           }
         case 'seriesLink':
           seriesLinks[id] = value;
+        case 'unlinkedSeries':
+          _unlinkedSeries[id] = value;
         case 'subscription':
           subscriptions[id] = Uri.parse(value);
         case 'repository':
@@ -323,6 +327,7 @@ class Library extends ChangeNotifier {
   final incompatibleSources = <String, Json>{};
   final disabled = <String>{};
   final seriesLinks = <String, Json>{};
+  final _unlinkedSeries = <String, String>{};
   final subscriptions = <String, Uri>{};
   final repositories = <Uri>{};
   final backups = <String, Json>{};
@@ -484,6 +489,7 @@ class Library extends ChangeNotifier {
             ...hit.data,
             'work': link['work'],
             'manualKey': hit.key,
+            'displaySeason': ?link['displaySeason'],
           });
         }
         return hit;
@@ -731,7 +737,7 @@ class Library extends ChangeNotifier {
   Iterable<Source> get searchable =>
       sources.values.where((s) => s.search != null && !disabled.contains(s.id));
 
-  // 没有 Bangumi ID 的搜索结果保留为候选，只有手动确认后才参与选集。
+  // 只有用户确认的关联写入片库。
   Future<bool> linkSeries(
     Binding ref,
     Binding entry, {
@@ -739,15 +745,21 @@ class Library extends ChangeNotifier {
   }) async {
     final source = sources[entry.source];
     if (source == null ||
+        source.rule == null ||
         !current(source) ||
         !entry.entry ||
         entry.work.startsWith('bgm:') ||
         !ref.work.startsWith('bgm:')) {
       return false;
     }
+    final displaySeason =
+        source.rule!.data['season'] ??
+        titleSeason(ref.title) ??
+        entry.displaySeason;
     final linked = Binding({
       ...entry.data,
       'work': ref.work,
+      'displaySeason': displaySeason,
       'manualKey': entry.key,
     });
     if (!await refresh(linked, read: read) || !current(source)) return false;
@@ -755,9 +767,13 @@ class Library extends ChangeNotifier {
       'work': ref.work,
       'source': source.id,
       'title': entry.title,
+      'displaySeason': displaySeason,
       'origin': source.rule!.base.origin,
     };
     _write('seriesLink', entry.key, record);
+    if (_unlinkedSeries.remove(entry.key) != null) {
+      _write('unlinkedSeries', entry.key, null);
+    }
     remote.remove(entry.key);
     seriesLinks[entry.key] = record;
     notifyListeners();
@@ -765,49 +781,113 @@ class Library extends ChangeNotifier {
   }
 
   void unlinkSeries(String key) {
+    final work = seriesLinks[key]?['work'];
+    if (work != null) {
+      _unlinkedSeries[key] = work;
+      _write('unlinkedSeries', key, work);
+    }
     _write('seriesLink', key, null);
     seriesLinks.remove(key);
     remote.removeWhere((_, b) => b.data['manualKey'] == key);
     notifyListeners();
   }
 
-  // 从资料页显式请求。标题只用于搜索，结果仍然需要同一个 Bangumi ID。
+  // 同一站点优先使用已确认的关联和明确的 ID。片名推断只用于本次加载。
   Future<({int matched, int failures})> findEpisodes(
     Binding ref, {
+    Source? onlySource,
+    String? keyword,
     Future<List<Binding>> Function(Source, String)? lookup,
     ReadRule read = readRule,
     void Function(Binding)? onCandidate,
+    void Function(String)? onFailure,
   }) async {
     if (!ref.work.startsWith('bgm:')) return (matched: 0, failures: 0);
     var matched = 0, failures = 0;
-    final targets = searchable.toList();
+    final titles = SeriesTitles(ref);
+    final displaySeason = titleSeason(ref.title);
+    final targets = searchable
+        .where((s) => onlySource == null || s == onlySource)
+        .toList();
     await Future.wait(
       targets.map((source) async {
-        try {
-          final items =
-              await (lookup?.call(source, ref.title) ??
-                  searchSource(source, ref.title, read: read));
+        Future<List<Binding>> search(String query) =>
+            lookup?.call(source, query) ??
+            searchSource(source, query, read: read);
+        final candidates = <Binding>[];
+        var step = RuleStep.search;
+        void reportFailure(Object error) {
           if (!current(source)) return;
+          failures++;
+          onFailure?.call(ruleFailureMessage(step, error));
+        }
+
+        try {
+          final saved = seriesLinks.values
+              .where(
+                (link) =>
+                    link['work'] == ref.work &&
+                    link['source'] == source.id &&
+                    link['origin'] == source.rule?.base.origin,
+              )
+              .firstOrNull;
+          final query =
+              keyword?.trim() ?? (saved?['title'] as String?) ?? ref.title;
+          var items = await search(query);
+          if (!current(source)) return;
+          final fallback = query == ref.title ? titles.fallback : ref.title;
+          if (items.isEmpty &&
+              keyword == null &&
+              source.rule != null &&
+              fallback != null) {
+            items = await search(fallback);
+            if (!current(source)) return;
+          }
+          final hits = items.where((e) => e.source == source.id).toList();
+          final identified = hits.where((e) => e.work == ref.work);
+          final manual = identified.where((e) => e.data['manualKey'] != null);
+          final selected = (manual.isNotEmpty ? manual : identified).toList();
+          candidates.addAll(
+            hits.where((e) => e.entry && !e.work.startsWith('bgm:')),
+          );
+          Binding? inferred;
+          if (selected.isEmpty && saved == null) {
+            final same = titles.uniqueEntry(
+              hits,
+              source.rule?.data['season'] as int?,
+            );
+            if (same != null && _unlinkedSeries[same.key] != ref.work) {
+              inferred = same;
+              selected.add(Binding({...inferred.data, 'work': ref.work}));
+            }
+          }
           final matches = <Binding>[];
-          for (final hit in items.where((e) => e.source == source.id)) {
-            if (hit.entry && !hit.work.startsWith('bgm:')) {
-              onCandidate?.call(hit);
+          step = RuleStep.chapters;
+          for (final hit in selected) {
+            if (!hit.entry) {
+              matches.add(hit);
               continue;
             }
-            if (hit.work != ref.work) continue;
-            matches.addAll(
-              hit.entry ? await source.expand(hit, read: read) : [hit],
-            );
-            if (!current(source)) return;
+            final entry =
+                displaySeason == null || source.rule?.data['season'] != null
+                ? hit
+                : Binding({...hit.data, 'displaySeason': displaySeason});
+            matches.addAll(await source.expand(entry, read: read));
+            if (!current(source) || !hasValidSeriesLink(hit)) return;
           }
           if (matches.isNotEmpty) {
             _replaceEpisodes(source, ref, matches);
             matched += matches.length;
+            if (inferred != null) candidates.remove(inferred);
           }
-        } on Exception {
-          failures++;
-        } on TypeError {
-          failures++;
+        } on Exception catch (e) {
+          reportFailure(e);
+        } on TypeError catch (e) {
+          reportFailure(e);
+        } finally {
+          if (current(source) && onCandidate != null) {
+            candidates.forEach(onCandidate);
+          }
         }
       }),
     );

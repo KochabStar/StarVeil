@@ -11,6 +11,7 @@ part 'bangumi_account.dart';
 class Subject {
   final int id;
   final String title, original, cover, summary, date;
+  final List<String> aliases;
   final int rank, episodes;
   final double score;
 
@@ -18,6 +19,7 @@ class Subject {
     this.id,
     this.title,
     this.original,
+    this.aliases,
     this.cover,
     this.summary,
     this.date,
@@ -55,10 +57,25 @@ class Subject {
         break;
       }
     }
+    final aliases = <String>{};
+    final box = value['infobox'];
+    if (box is List) {
+      for (final row in box.whereType<Json>()) {
+        if (row['key'] != '别名') continue;
+        final raw = row['value'] ?? row['values'];
+        for (final item in raw is List ? raw : [raw]) {
+          final name = text(item is Json ? item['v'] : item);
+          if (name.isNotEmpty && name != original && name != cn) {
+            aliases.add(name);
+          }
+        }
+      }
+    }
     return Subject._(
       id,
       cn.isEmpty ? original : cn,
       original,
+      aliases.take(24).toList(),
       cover,
       text(value['summary']),
       text(value['date'] ?? value['air_date']),
@@ -76,6 +93,10 @@ class Subject {
     'id': id,
     'name': original,
     'name_cn': title,
+    if (aliases.isNotEmpty)
+      'infobox': [
+        {'key': '别名', 'value': aliases},
+      ],
     'images': {'common': cover},
     'summary': summary,
     'date': date,

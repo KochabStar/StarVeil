@@ -140,6 +140,8 @@ Json _binding(Json data, String work) {
     'title': _text(b.title),
     'kind': b.kind,
     'season': _integer(b.season),
+    if (data['displaySeason'] != null)
+      'displaySeason': _integer(data['displaySeason'], 1),
     'number': _integer(b.number),
     'cut': b.cut,
     if (b.year != null) 'year': b.year,
@@ -215,6 +217,8 @@ Object _portable(RecordKey key, dynamic value) {
         'work': value['work'],
         'source': source,
         'title': _text(value['title']),
+        if (value['displaySeason'] != null)
+          'displaySeason': _integer(value['displaySeason'], 1),
         'origin': origin.origin,
       };
     case 'subscription':

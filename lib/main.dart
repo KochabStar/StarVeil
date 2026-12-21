@@ -6,11 +6,11 @@ import 'download_ui.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart'
     show LicenseRegistry, LicenseEntryWithLineBreaks;
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:sqlite3/sqlite3.dart' show sqlite3;
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 
 import 'bangumi.dart';
 import 'bangumi_sync_ui.dart';
@@ -80,6 +80,16 @@ class LibraryStartup extends StatefulWidget {
 class _LibraryStartupState extends State<LibraryStartup> {
   late Future<Library> opening = widget.open();
 
+  // 只展示可采取的操作，不把文件路径、SQL 或片库内容带到错误页。
+  String _hint(Object? error) => switch (error) {
+    MissingPluginException() => '应用缺少目录插件，请使用完整的新版安装包。无需删除片库。',
+    SqliteException(resultCode: 5 || 6) => '片库正被占用，请关闭其他使用此片库的程序后重试。',
+    SqliteException(resultCode: 8) => '片库为只读，请检查片库目录和文件的写入权限。',
+    SqliteException(resultCode: 13) => '存储空间不足，请腾出空间后重试。',
+    SqliteException(resultCode: 11 || 26) => '无法读取片库格式，请保留原文件并检查备份。',
+    _ => '请检查存储空间、目录写入权限和文件占用，然后重试。',
+  };
+
   @override
   Widget build(BuildContext context) => FutureBuilder<Library>(
     future: opening,
@@ -105,10 +115,7 @@ class _LibraryStartupState extends State<LibraryStartup> {
                           size: 38,
                         ),
                         const Section('无法打开本机片库'),
-                        const Text(
-                          '请检查存储空间、目录写入权限和文件占用，然后重试。',
-                          textAlign: TextAlign.center,
-                        ),
+                        Text(_hint(result.error), textAlign: TextAlign.center),
                         const SizedBox(height: 20),
                         FilledButton.icon(
                           onPressed: () {
@@ -1040,6 +1047,7 @@ class _DetailsState extends State<Details> {
   Library get lib => widget.lib;
   Binding get work => widget.work;
   Subject? get online => widget.online;
+  Subject? loadedSubject;
   bool loading = false;
   String? loadError;
   RuleAccessException? access;
@@ -1146,7 +1154,8 @@ class _DetailsState extends State<Details> {
                 if (subjectId != null && lib.searchable.isNotEmpty)
                   EpisodeLookup(
                     lib,
-                    work,
+                    (loadedSubject ?? online)?.reference ?? work,
+                    key: ValueKey(work.work),
                     onPlay: playLoaded,
                     autoSearch:
                         widget.autoplay &&
@@ -1170,7 +1179,10 @@ class _DetailsState extends State<Details> {
                   SubjectPanel(
                     lib,
                     online!.id,
+                    key: ValueKey(online!.id),
                     initial: online,
+                    onLoaded: (subject) =>
+                        setState(() => loadedSubject = subject),
                     actions: actions,
                   )
                 else
@@ -1227,7 +1239,7 @@ class _DetailsState extends State<Details> {
                   Padding(
                     padding: EdgeInsets.only(top: 18),
                     child: Text(
-                      '暂无匹配的播放来源。可以先收藏或追更，也可以用含同一 Bangumi ID 的来源查找分集。',
+                      '暂无可搜索的播放来源。可以先收藏或追更，启用搜索来源后再查找分集。',
                       style: TextStyle(color: context.muted),
                     ),
                   ),

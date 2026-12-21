@@ -192,15 +192,16 @@ void main() {
       );
     }
   });
-  test('无 ID 搜索结果只作候选，确认后加载，解除后不重新绑定', () async {
+  test('无 ID 的同名结果不唯一时只作候选，确认后加载，解除后不重新绑定', () async {
     final lib = Library(sqlite3.openInMemory());
     addTearDown(lib.dispose);
     final s = fixture('xpath');
     lib.install(s);
     final ref = Subject.parse({'id': 37, 'name': '潮汐列车'})!.reference;
     final pending = <Binding>[];
+    var page = results.replaceFirst('远星', '潮汐列车');
     Future<String> read(RuleRequest request) async =>
-        request.uri.path == '/search' ? results : details;
+        request.uri.path == '/search' ? page : details;
     final initial = await lib.findEpisodes(
       ref,
       read: read,
@@ -224,6 +225,8 @@ void main() {
     lib.remote.clear();
     expect((await lib.findEpisodes(ref, read: read)).matched, 5);
     lib.unlinkSeries(pending.first.key);
+    page = results;
+    expect((await lib.findEpisodes(ref, read: read)).matched, 0);
     expect(lib.episodes(ref), isEmpty);
     expect(await lib.refresh(confirmed, read: read), false);
   });
