@@ -567,3 +567,609 @@ class _SubjectOverviewState extends State<SubjectOverview> {
     );
   }
 }
+
+class _TabStateCard extends StatelessWidget {
+  const _TabStateCard({
+    required this.loading,
+    required this.failed,
+    required this.empty,
+    required this.emptyText,
+    required this.onRetry,
+    required this.child,
+  });
+
+  final bool loading;
+  final bool failed;
+  final bool empty;
+  final String emptyText;
+  final VoidCallback onRetry;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 32),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (failed) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 28),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('加载失败，请检查网络后重试', style: TextStyle(color: context.muted)),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh),
+                label: const Text('重试'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (empty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 28),
+        child: Center(
+          child: Text(emptyText, style: TextStyle(color: context.muted)),
+        ),
+      );
+    }
+    return child;
+  }
+}
+
+class SubjectCommentsView extends StatelessWidget {
+  const SubjectCommentsView({
+    super.key,
+    required this.comments,
+    required this.loading,
+    required this.loadingMore,
+    required this.hasMore,
+    required this.failed,
+    required this.onRetry,
+    required this.onLoadMore,
+  });
+
+  final List<SubjectComment> comments;
+  final bool loading;
+  final bool loadingMore;
+  final bool hasMore;
+  final bool failed;
+  final VoidCallback onRetry;
+  final VoidCallback onLoadMore;
+
+  String _formatDate(DateTime? dt) {
+    if (dt == null) return '';
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '${dt.year}-$m-$d';
+  }
+
+  @override
+  Widget build(BuildContext context) => _TabStateCard(
+    loading: loading,
+    failed: failed && comments.isEmpty,
+    empty: comments.isEmpty,
+    emptyText: '暂无公开吐槽',
+    onRetry: onRetry,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 12),
+        for (final item in comments)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: context.palette.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _BgmAvatar(url: item.avatar, label: item.userName),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.userName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            if (_formatDate(item.updatedAt).isNotEmpty)
+                              Text(
+                                _formatDate(item.updatedAt),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: context.muted,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (item.rate > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.palette.primaryContainer.withValues(
+                              alpha: .65,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '★ ${item.rate}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: context.mint,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    item.comment,
+                    style: const TextStyle(fontSize: 14, height: 1.55),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (loadingMore)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
+            ),
+          )
+        else if (hasMore)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Center(
+              child: OutlinedButton(
+                onPressed: onLoadMore,
+                child: const Text('加载更多吐槽'),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class SubjectCharactersView extends StatelessWidget {
+  const SubjectCharactersView({
+    super.key,
+    required this.characters,
+    required this.loading,
+    required this.failed,
+    required this.onRetry,
+  });
+
+  final List<SubjectCharacter> characters;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => _TabStateCard(
+    loading: loading,
+    failed: failed,
+    empty: characters.isEmpty,
+    emptyText: '暂无角色信息',
+    onRetry: onRetry,
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final cols = box.maxWidth >= 780
+            ? 3
+            : box.maxWidth >= 480
+            ? 2
+            : 1;
+        final gap = 10.0;
+        final width = (box.maxWidth - gap * (cols - 1)) / cols;
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final c in characters)
+                SizedBox(
+                  width: width,
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: context.palette.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: SizedBox(
+                            width: 52,
+                            height: 64,
+                            child: c.image.isNotEmpty
+                                ? Image.network(
+                                    c.image,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, _, _) =>
+                                        PosterPlaceholder(
+                                          variant: c.id,
+                                          title: c.name,
+                                        ),
+                                  )
+                                : PosterPlaceholder(
+                                    variant: c.id,
+                                    title: c.name,
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      c.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ),
+                                  if (c.relation.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: c.relation == '主角'
+                                            ? context.palette.primaryContainer
+                                                  .withValues(alpha: .75)
+                                            : context
+                                                  .palette
+                                                  .surfaceContainerHigh,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        c.relation,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: c.relation == '主角'
+                                              ? context.mint
+                                              : context.muted,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (c.actors.isNotEmpty) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  'CV: ${c.actors.join(' / ')}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: context.muted,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class SubjectRelationsView extends StatelessWidget {
+  const SubjectRelationsView({
+    super.key,
+    required this.relations,
+    required this.loading,
+    required this.failed,
+    required this.onRetry,
+    required this.onOpenAnime,
+  });
+
+  final List<SubjectRelation> relations;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onRetry;
+  final ValueChanged<SubjectRelation> onOpenAnime;
+
+  @override
+  Widget build(BuildContext context) => _TabStateCard(
+    loading: loading,
+    failed: failed,
+    empty: relations.isEmpty,
+    emptyText: '暂无关联作品',
+    onRetry: onRetry,
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final cols = box.maxWidth >= 780
+            ? 3
+            : box.maxWidth >= 480
+            ? 2
+            : 1;
+        final gap = 10.0;
+        final width = (box.maxWidth - gap * (cols - 1)) / cols;
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final r in relations)
+                SizedBox(
+                  width: width,
+                  child: Material(
+                    color: context.palette.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: r.isAnime ? () => onOpenAnime(r) : null,
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 52,
+                              child: Poster(
+                                r.id,
+                                cover: r.image,
+                                online: true,
+                                title: r.title,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (r.relation.isNotEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: r.isAnime
+                                            ? context.palette.primaryContainer
+                                                  .withValues(alpha: .72)
+                                            : context
+                                                  .palette
+                                                  .surfaceContainerHigh,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        r.relation,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: r.isAnime
+                                              ? context.mint
+                                              : context.muted,
+                                        ),
+                                      ),
+                                    ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    r.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if (r.isAnime)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 3),
+                                      child: Text(
+                                        '点击查看动画详情',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: context.mint,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class SubjectStaffView extends StatelessWidget {
+  const SubjectStaffView({
+    super.key,
+    required this.persons,
+    required this.loading,
+    required this.failed,
+    required this.onRetry,
+  });
+
+  final List<SubjectPerson> persons;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => _TabStateCard(
+    loading: loading,
+    failed: failed,
+    empty: persons.isEmpty,
+    emptyText: '暂无制作人员信息',
+    onRetry: onRetry,
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final cols = box.maxWidth >= 780
+            ? 3
+            : box.maxWidth >= 480
+            ? 2
+            : 1;
+        final gap = 10.0;
+        final width = (box.maxWidth - gap * (cols - 1)) / cols;
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final p in persons)
+                SizedBox(
+                  width: width,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.palette.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        _BgmAvatar(url: p.image, label: p.name, radius: 18),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                p.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              if (p.relation.isNotEmpty)
+                                Text(
+                                  p.relation,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: context.muted,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _BgmAvatar extends StatelessWidget {
+  const _BgmAvatar({required this.url, required this.label, this.radius = 16});
+
+  final String url;
+  final String label;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = label.trim();
+    final glyph = trimmed.isEmpty
+        ? '?'
+        : String.fromCharCode(trimmed.runes.first).toUpperCase();
+    return ClipOval(
+      child: SizedBox.square(
+        dimension: radius * 2,
+        child: url.isNotEmpty
+            ? Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => CircleAvatar(
+                  radius: radius,
+                  backgroundColor: context.palette.primaryContainer,
+                  child: Text(
+                    glyph,
+                    style: TextStyle(
+                      fontSize: radius * .72,
+                      fontWeight: FontWeight.w600,
+                      color: context.palette.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              )
+            : CircleAvatar(
+                radius: radius,
+                backgroundColor: context.palette.primaryContainer,
+                child: Text(
+                  glyph,
+                  style: TextStyle(
+                    fontSize: radius * .72,
+                    fontWeight: FontWeight.w600,
+                    color: context.palette.onPrimaryContainer,
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}

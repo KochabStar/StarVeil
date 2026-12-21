@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:starveil/bangumi.dart';
 import 'package:starveil/catalog.dart';
+import 'package:starveil/discovery.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 import 'package:starveil/placeholder_card.dart';
@@ -264,6 +265,226 @@ void main() {
     expect(find.byTooltip('最小化'), findsOneWidget);
     expect(find.byTooltip('最大化'), findsOneWidget);
     expect(find.byTooltip('关闭窗口'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('发现页支持标签筛选、排序与翻页加载更多', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final requested = <String>[];
+    final lib = Library(
+      sqlite3.openInMemory(),
+      bangumiRequest: (uri, body) async {
+        requested.add('${uri.path}?${uri.query}|${body?['sort']}|${body?['filter']}');
+        final offset = int.tryParse(uri.queryParameters['offset'] ?? '0') ?? 0;
+        final isTag = body != null && '${body['filter']}'.contains('奇幻');
+        if (isTag) {
+          return {
+            'data': [
+              {
+                'id': 9001,
+                'type': 2,
+                'name': 'Fantasy One',
+                'name_cn': '奇幻测试番',
+                'rating': {'rank': 12, 'score': 8.9},
+              },
+            ],
+          };
+        }
+        return {
+          'data': [
+            for (var i = 0; i < 20; i++)
+              {
+                'id': offset + i + 1,
+                'type': 2,
+                'name': 'Anime ${offset + i + 1}',
+                'name_cn': '排行番剧 ${offset + i + 1}',
+                'rating': {'rank': offset + i + 1, 'score': 8.2},
+              },
+          ],
+        };
+      },
+    );
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(dark: true),
+        home: DiscoveryPage(lib, BrowseTab.ranking, (_) {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('排行番剧 1'), findsOneWidget);
+    final list = find
+        .descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('排行番剧 21'),
+      300,
+      scrollable: list,
+    );
+    await tester.pumpAndSettle();
+    expect(requested.any((r) => r.contains('offset=20')), isTrue);
+    expect(find.text('排行番剧 21'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('奇幻'),
+      -400,
+      scrollable: list,
+    );
+    await tester.tap(find.text('奇幻'));
+    await tester.pumpAndSettle();
+    expect(find.text('奇幻测试番'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('详情页按需懒加载吐槽、角色、关联与制作人员，点击关联动画可进入详情', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final paths = <String>[];
+    final subject = Subject.parse({
+      'id': 400123,
+      'type': 2,
+      'name': 'FX Senshi Kurumi-chan',
+      'name_cn': 'FX战士久留美',
+      'date': '2026-10-01',
+      'summary': '简介文本',
+      'rating': {'rank': 3893, 'score': 6.7},
+    })!;
+    final lib = Library(
+      sqlite3.openInMemory(),
+      bangumiRequest: (uri, _) async {
+        paths.add(uri.path);
+        if (uri.path == '/v0/subjects/400123') return subject.json;
+        if (uri.path == '/p1/subjects/400123/comments') {
+          return {
+            'data': [
+              {
+                'comment': '第一集太刺激了',
+                'rate': 8,
+                'updatedAt': 1760000000,
+                'user': {'nickname': '观影观众A'},
+              },
+            ],
+          };
+        }
+        if (uri.path == '/v0/subjects/400123/characters') {
+          return [
+            {
+              'id': 11,
+              'name': '福贺久留美',
+              'relation': '主角',
+              'actors': [
+                {'id': 21, 'name': '声优甲'},
+              ],
+            },
+          ];
+        }
+        if (uri.path == '/v0/subjects/400123/subjects') {
+          return [
+            {
+              'id': 400999,
+              'type': 2,
+              'name': 'FX Season 2',
+              'name_cn': 'FX战士 第二季',
+              'relation': '续集',
+            },
+          ];
+        }
+        if (uri.path == '/v0/subjects/400999') {
+          return {
+            'id': 400999,
+            'type': 2,
+            'name': 'FX Season 2',
+            'name_cn': 'FX战士 第二季',
+            'summary': '续集简介',
+          };
+        }
+        if (uri.path == '/v0/subjects/400123/persons') {
+          return [
+            {'id': 31, 'name': 'Passione', 'relation': '动画制作'},
+          ];
+        }
+        return {};
+      },
+    );
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(dark: true),
+        home: Details(lib, subject.reference, online: subject),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(paths, ['/v0/subjects/400123']);
+
+    await tester.tap(find.text('吐槽'));
+    await tester.pumpAndSettle();
+    expect(find.text('第一集太刺激了'), findsOneWidget);
+    expect(find.text('观影观众A'), findsOneWidget);
+
+    await tester.tap(find.text('角色'));
+    await tester.pumpAndSettle();
+    expect(find.text('福贺久留美'), findsOneWidget);
+    expect(find.text('CV: 声优甲'), findsOneWidget);
+
+    await tester.tap(find.text('制作人员'));
+    await tester.pumpAndSettle();
+    expect(find.text('Passione'), findsOneWidget);
+    expect(find.text('动画制作'), findsOneWidget);
+
+    await tester.tap(find.text('关联'));
+    await tester.pumpAndSettle();
+    expect(find.text('FX战士 第二季'), findsOneWidget);
+    await tester.tap(find.text('FX战士 第二季'));
+    await tester.pumpAndSettle();
+    expect(find.text('续集简介'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('片库支持五态追番分类筛选与评分片名排序', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    final a = Subject.parse({
+      'id': 101,
+      'type': 2,
+      'name_cn': '星辰序曲',
+      'rating': {'score': 7.5},
+    })!;
+    final b = Subject.parse({
+      'id': 102,
+      'type': 2,
+      'name_cn': '碧海长歌',
+      'rating': {'score': 9.2},
+    })!;
+    lib.setWatchStatus(a.reference, WatchStatus.watching);
+    lib.setWatchStatus(b.reference, WatchStatus.watched);
+    expect(lib.statusOf(a.work), WatchStatus.watching);
+    expect(lib.statusOf(b.work), WatchStatus.watched);
+
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('片库'));
+    await tester.pumpAndSettle();
+    expect(find.text('星辰序曲'), findsOneWidget);
+    expect(find.text('碧海长歌'), findsOneWidget);
+
+    await tester.tap(find.text('看过 (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('碧海长歌'), findsOneWidget);
+    expect(find.text('星辰序曲'), findsNothing);
+
+    await tester.tap(find.text('全部 (2)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('评分'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('碧海长歌')).dx,
+      lessThan(tester.getTopLeft(find.text('星辰序曲')).dx),
+    );
     expect(tester.takeException(), isNull);
   });
 }

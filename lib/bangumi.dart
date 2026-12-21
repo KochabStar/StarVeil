@@ -13,6 +13,88 @@ class SubjectTag {
   final int count;
 }
 
+class SubjectComment {
+  const SubjectComment({
+    required this.userName,
+    required this.avatar,
+    required this.comment,
+    required this.rate,
+    this.updatedAt,
+  });
+
+  final String userName;
+  final String avatar;
+  final String comment;
+  final int rate;
+  final DateTime? updatedAt;
+}
+
+class SubjectCharacter {
+  const SubjectCharacter({
+    required this.id,
+    required this.name,
+    required this.relation,
+    required this.image,
+    this.actors = const [],
+  });
+
+  final int id;
+  final String name;
+  final String relation;
+  final String image;
+  final List<String> actors;
+}
+
+class SubjectPerson {
+  const SubjectPerson({
+    required this.id,
+    required this.name,
+    required this.relation,
+    required this.image,
+  });
+
+  final int id;
+  final String name;
+  final String relation;
+  final String image;
+}
+
+class SubjectRelation {
+  const SubjectRelation({
+    required this.id,
+    required this.type,
+    required this.title,
+    required this.original,
+    required this.relation,
+    required this.image,
+  });
+
+  final int id;
+  final int type;
+  final String title;
+  final String original;
+  final String relation;
+  final String image;
+
+  bool get isAnime => type == 2;
+}
+
+String _safeBgmImage(Object? rawImages) {
+  if (rawImages is! Json) return '';
+  for (final key in ['common', 'medium', 'large', 'small', 'grid']) {
+    final raw = rawImages[key];
+    if (raw is! String) continue;
+    final uri = Uri.tryParse(raw.trim());
+    if (uri != null &&
+        ['http', 'https'].contains(uri.scheme) &&
+        (uri.host == 'bgm.tv' || uri.host.endsWith('.bgm.tv')) &&
+        uri.userInfo.isEmpty) {
+      return uri.replace(scheme: 'https').toString();
+    }
+  }
+  return '';
+}
+
 /// 日历使用旧版字段，榜单、搜索、详情使用 v0 字段。
 class Subject {
   final int id;
@@ -75,17 +157,7 @@ class Subject {
         if (tags.length >= 20) break;
       }
     }
-    String cover = '';
-    for (final key in ['common', 'medium', 'large', 'small']) {
-      final uri = Uri.tryParse(text(images[key]));
-      if (uri != null &&
-          ['http', 'https'].contains(uri.scheme) &&
-          (uri.host == 'bgm.tv' || uri.host.endsWith('.bgm.tv')) &&
-          uri.userInfo.isEmpty) {
-        cover = uri.replace(scheme: 'https').toString();
-        break;
-      }
-    }
+    final cover = _safeBgmImage(images);
     final aliases = <String>{};
     final box = value['infobox'];
     if (box is List) {
@@ -195,7 +267,9 @@ class Bangumi {
     Json? body,
     String? token,
   ) async {
-    if (uri.origin != 'https://api.bgm.tv' || uri.userInfo.isNotEmpty) {
+    if ((uri.origin != 'https://api.bgm.tv' &&
+            uri.origin != 'https://next.bgm.tv') ||
+        uri.userInfo.isNotEmpty) {
       throw const FormatException('Bangumi 地址无效');
     }
     final client = HttpClient()
@@ -356,32 +430,230 @@ class Bangumi {
   Future<BrowseResult<List<Subject>>> ranking({
     bool persist = true,
     bool refresh = false,
+    int offset = 0,
   }) => _read(
     Uri.https('api.bgm.tv', '/v0/subjects', {
       'type': '2',
       'sort': 'rank',
       'limit': '$pageSize',
+      if (offset > 0) 'offset': '$offset',
     }),
     _page,
     persist: persist,
     refresh: refresh,
   );
 
-  Future<List<Subject>> search(String query) async {
+  Future<BrowseResult<List<Subject>>> browse({
+    String tag = '',
+    String sort = 'rank',
+    int offset = 0,
+    bool persist = true,
+    bool refresh = false,
+  }) async {
+    final cleanTag = tag.trim();
+    if (cleanTag.isEmpty && sort == 'rank') {
+      return ranking(persist: persist, refresh: refresh, offset: offset);
+    }
+    final validSort = const {'rank', 'heat', 'score'}.contains(sort)
+        ? sort
+        : 'rank';
+    final uri = Uri.https('api.bgm.tv', '/v0/search/subjects', {
+      'limit': '$pageSize',
+      if (offset > 0) 'offset': '$offset',
+    });
+    final filter = <String, dynamic>{
+      'type': [2],
+      if (cleanTag.isNotEmpty) 'tag': [cleanTag],
+      if (validSort == 'rank') 'rank': ['>0', '<=99999'],
+    };
+    final items = _page(
+      await _request(uri, {
+        'keyword': '',
+        'sort': validSort,
+        'filter': filter,
+      }),
+    );
+    return BrowseResult(items);
+  }
+
+  Future<List<Subject>> search(
+    String query, {
+    int offset = 0,
+    String sort = 'match',
+    String tag = '',
+  }) async {
     if (query.trim().isEmpty) return [];
+    final cleanTag = tag.trim();
+    final validSort = const {'match', 'heat', 'rank', 'score'}.contains(sort)
+        ? sort
+        : 'match';
     return _page(
       await _request(
-        Uri.https('api.bgm.tv', '/v0/search/subjects', {'limit': '$pageSize'}),
+        Uri.https('api.bgm.tv', '/v0/search/subjects', {
+          'limit': '$pageSize',
+          if (offset > 0) 'offset': '$offset',
+        }),
         {
           'keyword': query.trim(),
-          'sort': 'match',
+          'sort': validSort,
           'filter': {
             'type': [2],
+            if (cleanTag.isNotEmpty) 'tag': [cleanTag],
           },
         },
       ),
     );
   }
+
+  static List<SubjectCharacter> _parseCharacters(Object? raw) {
+    if (raw is! List) throw const FormatException('角色数据无效');
+    final list = <SubjectCharacter>[];
+    for (final row in raw.whereType<Json>()) {
+      final id = int.tryParse('${row['id']}') ?? 0;
+      final name = '${row['name'] ?? ''}'.trim();
+      if (id <= 0 || name.isEmpty) continue;
+      final relation = '${row['relation'] ?? ''}'.trim();
+      final actors = <String>[];
+      final rawActors = row['actors'];
+      if (rawActors is List) {
+        for (final a in rawActors.whereType<Json>()) {
+          final actorName = '${a['name'] ?? ''}'.trim();
+          if (actorName.isNotEmpty && !actors.contains(actorName)) {
+            actors.add(actorName);
+          }
+        }
+      }
+      list.add(
+        SubjectCharacter(
+          id: id,
+          name: name,
+          relation: relation,
+          image: _safeBgmImage(row['images']),
+          actors: actors,
+        ),
+      );
+    }
+    return list;
+  }
+
+  static List<SubjectPerson> _parsePersons(Object? raw) {
+    if (raw is! List) throw const FormatException('制作人员数据无效');
+    final list = <SubjectPerson>[];
+    for (final row in raw.whereType<Json>()) {
+      final id = int.tryParse('${row['id']}') ?? 0;
+      final name = '${row['name'] ?? ''}'.trim();
+      if (id <= 0 || name.isEmpty) continue;
+      list.add(
+        SubjectPerson(
+          id: id,
+          name: name,
+          relation: '${row['relation'] ?? ''}'.trim(),
+          image: _safeBgmImage(row['images']),
+        ),
+      );
+    }
+    return list;
+  }
+
+  static List<SubjectRelation> _parseRelations(Object? raw) {
+    if (raw is! List) throw const FormatException('关联条目数据无效');
+    final list = <SubjectRelation>[];
+    final seen = <int>{};
+    for (final row in raw.whereType<Json>()) {
+      final id = int.tryParse('${row['id']}') ?? 0;
+      final original = '${row['name'] ?? ''}'.trim();
+      final cn = '${row['name_cn'] ?? ''}'.trim();
+      if (id <= 0 || (cn.isEmpty && original.isEmpty) || !seen.add(id)) {
+        continue;
+      }
+      list.add(
+        SubjectRelation(
+          id: id,
+          type: int.tryParse('${row['type']}') ?? 0,
+          title: cn.isEmpty ? original : cn,
+          original: original,
+          relation: '${row['relation'] ?? ''}'.trim(),
+          image: _safeBgmImage(row['images']),
+        ),
+      );
+    }
+    return list;
+  }
+
+  static List<SubjectComment> _parseComments(Object? raw) {
+    final rows = raw is Json ? raw['data'] : raw;
+    if (rows is! List) throw const FormatException('吐槽数据无效');
+    final list = <SubjectComment>[];
+    for (final row in rows.whereType<Json>()) {
+      final text = '${row['comment'] ?? ''}'.trim();
+      if (text.isEmpty) continue;
+      final user = row['user'] is Json
+          ? row['user'] as Json
+          : const <String, dynamic>{};
+      final nickname = '${user['nickname'] ?? ''}'.trim();
+      final username = '${user['username'] ?? ''}'.trim();
+      final rate = (int.tryParse('${row['rate']}') ?? 0).clamp(0, 10);
+      final ts = int.tryParse('${row['updatedAt'] ?? row['updated_at']}');
+      list.add(
+        SubjectComment(
+          userName: nickname.isNotEmpty
+              ? nickname
+              : (username.isNotEmpty ? username : 'Bangumi 用户'),
+          avatar: _safeBgmImage(user['avatar']),
+          comment: text,
+          rate: rate,
+          updatedAt: ts != null && ts > 0
+              ? DateTime.fromMillisecondsSinceEpoch(ts * 1000)
+              : null,
+        ),
+      );
+    }
+    return list;
+  }
+
+  Future<BrowseResult<List<SubjectCharacter>>> characters(
+    int id, {
+    bool persist = true,
+    bool refresh = false,
+  }) => _read(
+    Uri.https('api.bgm.tv', '/v0/subjects/$id/characters'),
+    _parseCharacters,
+    persist: persist,
+    refresh: refresh,
+  );
+
+  Future<BrowseResult<List<SubjectPerson>>> persons(
+    int id, {
+    bool persist = true,
+    bool refresh = false,
+  }) => _read(
+    Uri.https('api.bgm.tv', '/v0/subjects/$id/persons'),
+    _parsePersons,
+    persist: persist,
+    refresh: refresh,
+  );
+
+  Future<BrowseResult<List<SubjectRelation>>> relations(
+    int id, {
+    bool persist = true,
+    bool refresh = false,
+  }) => _read(
+    Uri.https('api.bgm.tv', '/v0/subjects/$id/subjects'),
+    _parseRelations,
+    persist: persist,
+    refresh: refresh,
+  );
+
+  Future<List<SubjectComment>> comments(int id, {int offset = 0}) async =>
+      _parseComments(
+        await _request(
+          Uri.https('next.bgm.tv', '/p1/subjects/$id/comments', {
+            'limit': '$pageSize',
+            if (offset > 0) 'offset': '$offset',
+          }),
+          null,
+        ),
+      );
 
   Future<BrowseResult<Subject>> subject(
     int id, {

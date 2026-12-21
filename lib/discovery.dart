@@ -30,12 +30,47 @@ class DiscoveryPage extends StatefulWidget {
 
 class _DiscoveryPageState extends State<DiscoveryPage> {
   static const days = ['一', '二', '三', '四', '五', '六', '日'];
+  static const popularTags = [
+    '',
+    '2026',
+    '2025',
+    '2024',
+    '奇幻',
+    '日常',
+    '搞笑',
+    '校园',
+    '恋爱',
+    '科幻',
+    '悬疑',
+    '战斗',
+    '治愈',
+    '漫画改',
+    '轻小说改',
+    '原创',
+  ];
+  static const browseSorts = [
+    ('rank', '按排名'),
+    ('heat', '按热度'),
+    ('score', '按评分'),
+  ];
+  static const searchSorts = [
+    ('match', '按相关'),
+    ('heat', '按热度'),
+    ('rank', '按排名'),
+    ('score', '按评分'),
+  ];
   late BrowseTab tab = widget.initial;
   late final input = TextEditingController(text: widget.query);
   final scroll = ScrollController();
-  int weekday = DateTime.now().weekday, requestId = 0;
-  String submitted = '';
-  bool loading = false, offline = false, failed = false;
+  int weekday = DateTime.now().weekday, requestId = 0, offset = 0;
+  String submitted = '', selectedTag = '', browseSort = 'rank', searchSort = 'match';
+  bool loading = false,
+      loadingMore = false,
+      hasMore = false,
+      offline = false,
+      failed = false,
+      loadMoreFailed = false,
+      showTopButton = false;
   Map<int, List<Subject>> calendar = {};
   List<Subject> items = [];
 
@@ -43,14 +78,32 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   void initState() {
     super.initState();
     submitted = widget.query.trim();
+    scroll.addListener(_onScroll);
     load();
   }
 
   @override
   void dispose() {
+    scroll.removeListener(_onScroll);
     input.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!scroll.hasClients) return;
+    final top = scroll.offset > 260;
+    if (top != showTopButton && mounted) {
+      setState(() => showTopButton = top);
+    }
+    if (tab != BrowseTab.calendar &&
+        hasMore &&
+        !loading &&
+        !loadingMore &&
+        !loadMoreFailed &&
+        scroll.position.pixels >= scroll.position.maxScrollExtent - 280) {
+      loadMore();
+    }
   }
 
   Future<void> load({bool refresh = false}) async {
@@ -60,6 +113,10 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
       loading = !empty;
+      loadingMore = false;
+      loadMoreFailed = false;
+      hasMore = false;
+      offset = 0;
       failed = false;
       offline = false;
       items = [];
@@ -74,22 +131,76 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
           offline = result.offline;
           items = calendar[weekday] ?? [];
         case BrowseTab.ranking:
-          final result = await lib.bangumi.ranking(
+          final result = await lib.bangumi.browse(
+            tag: selectedTag,
+            sort: browseSort,
+            offset: 0,
             refresh: refresh,
             persist: !lib.private,
           );
           if (!mounted || id != requestId) return;
           items = result.data;
           offline = result.offline;
+          offset = Bangumi.pageSize;
+          hasMore = !offline && result.data.length >= Bangumi.pageSize;
         case BrowseTab.search:
-          final result = await lib.bangumi.search(submitted);
+          final result = await lib.bangumi.search(
+            submitted,
+            offset: 0,
+            sort: searchSort,
+          );
           if (!mounted || id != requestId) return;
           items = result;
+          offset = Bangumi.pageSize;
+          hasMore = result.length >= Bangumi.pageSize;
       }
     } on Exception {
       if (mounted && id == requestId) failed = true;
     } finally {
       if (mounted && id == requestId) setState(() => loading = false);
+    }
+  }
+
+  Future<void> loadMore() async {
+    if (loading || loadingMore || !hasMore || tab == BrowseTab.calendar) return;
+    final id = requestId;
+    final lib = widget.lib;
+    setState(() {
+      loadingMore = true;
+      loadMoreFailed = false;
+    });
+    try {
+      final fetched = switch (tab) {
+        BrowseTab.ranking =>
+          (await lib.bangumi.browse(
+            tag: selectedTag,
+            sort: browseSort,
+            offset: offset,
+            persist: !lib.private,
+          )).data,
+        BrowseTab.search => await lib.bangumi.search(
+          submitted,
+          offset: offset,
+          sort: searchSort,
+        ),
+        BrowseTab.calendar => const <Subject>[],
+      };
+      if (!mounted || id != requestId) return;
+      final existing = items.map((e) => e.id).toSet();
+      final added = fetched.where((e) => existing.add(e.id)).toList();
+      setState(() {
+        items = [...items, ...added];
+        offset += Bangumi.pageSize;
+        hasMore = fetched.length >= Bangumi.pageSize;
+      });
+    } on Exception {
+      if (mounted && id == requestId) {
+        setState(() => loadMoreFailed = true);
+      }
+    } finally {
+      if (mounted && id == requestId) {
+        setState(() => loadingMore = false);
+      }
     }
   }
 
@@ -116,6 +227,18 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
           ),
         ],
       ),
+      floatingActionButton: showTopButton
+          ? FloatingActionButton.small(
+              heroTag: 'discovery-scroll-top',
+              tooltip: '回到顶部',
+              onPressed: () => scroll.animateTo(
+                0,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOut,
+              ),
+              child: const Icon(Icons.arrow_upward_rounded),
+            )
+          : null,
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -206,6 +329,45 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                     ],
                   ),
                   const SizedBox(height: 8),
+                ] else if (tab == BrowseTab.ranking) ...[
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final tag in popularTags)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(tag.isEmpty ? '全部' : tag),
+                              selected: selectedTag == tag,
+                              onSelected: (_) {
+                                if (selectedTag == tag) return;
+                                selectedTag = tag;
+                                load();
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (value, label) in browseSorts)
+                        ChoiceChip(
+                          label: Text(label),
+                          selected: browseSort == value,
+                          onSelected: (_) {
+                            if (browseSort == value) return;
+                            browseSort = value;
+                            load();
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                 ] else if (tab == BrowseTab.search) ...[
                   TextField(
                     controller: input,
@@ -221,12 +383,29 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (value, label) in searchSorts)
+                        ChoiceChip(
+                          label: Text(label),
+                          selected: searchSort == value,
+                          onSelected: (_) {
+                            if (searchSort == value) return;
+                            searchSort = value;
+                            if (submitted.isNotEmpty) load();
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                 ],
                 Text(
                   tab == BrowseTab.search
-                      ? '提交时将关键词发送至 Bangumi，最多显示 ${Bangumi.pageSize} 项。'
-                      : '资料来自 Bangumi · ${tab == BrowseTab.calendar ? '放送日不代表片源更新时间' : '展示排名靠前的 ${Bangumi.pageSize} 部动画'}',
+                      ? '提交时将关键词发送至 Bangumi，滚动到底自动加载更多。'
+                      : '资料来自 Bangumi · ${tab == BrowseTab.calendar ? '放送日不代表片源更新时间' : selectedTag.isEmpty ? '支持按标签与排序筛选，滚动可翻页' : '标签「$selectedTag」· 滚动可加载更多'}',
                   style: TextStyle(color: context.muted, fontSize: 13),
                 ),
                 if (offline)
@@ -263,6 +442,52 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                         ? '这一天暂无可展示的条目。'
                         : '暂无可展示的排名。',
                   ),
+              ],
+              footer: [
+                if (!loading && !failed && tab != BrowseTab.calendar) ...[
+                  if (loadingMore)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                      ),
+                    )
+                  else if (loadMoreFailed)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Center(
+                        child: TextButton.icon(
+                          onPressed: loadMore,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('加载更多失败 · 点此重试'),
+                        ),
+                      ),
+                    )
+                  else if (hasMore && items.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Center(
+                        child: OutlinedButton(
+                          onPressed: loadMore,
+                          child: const Text('加载更多'),
+                        ),
+                      ),
+                    )
+                  else if (items.length > Bangumi.pageSize)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Center(
+                        child: Text(
+                          '已展示全部 ${items.length} 部动画',
+                          style: TextStyle(color: context.muted, fontSize: 12.5),
+                        ),
+                      ),
+                    ),
+                ],
               ],
             ),
           ),

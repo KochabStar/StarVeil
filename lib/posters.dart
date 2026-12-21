@@ -12,6 +12,7 @@ class PosterList extends StatelessWidget {
     this.controller,
     this.large = false,
     required this.header,
+    this.footer = const [],
     required this.itemCount,
     required this.itemBuilder,
   });
@@ -19,6 +20,7 @@ class PosterList extends StatelessWidget {
   final ScrollController? controller;
   final bool large;
   final List<Widget> header;
+  final List<Widget> footer;
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
 
@@ -41,9 +43,12 @@ class PosterList extends StatelessWidget {
       return ListView.builder(
         controller: controller,
         padding: EdgeInsets.fromLTRB(inset, 4, inset, 28),
-        itemCount: header.length + rows,
+        itemCount: header.length + rows + footer.length,
         itemBuilder: (context, index) {
           if (index < header.length) return header[index];
+          if (index >= header.length + rows) {
+            return footer[index - header.length - rows];
+          }
           final start = (index - header.length) * columns;
           final end = min(start + columns, itemCount);
           return Padding(

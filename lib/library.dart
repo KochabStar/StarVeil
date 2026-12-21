@@ -20,6 +20,24 @@ import 'placeholder_card.dart';
 import 'series_match.dart';
 import 'series_title.dart';
 
+enum WatchStatus {
+  watching('在看'),
+  wish('想看'),
+  watched('看过'),
+  onHold('搁置'),
+  dropped('抛弃');
+
+  const WatchStatus(this.label);
+  final String label;
+
+  static WatchStatus? parse(Object? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+}
+
 class Watch {
   Watch(this.item, this.line, this.position, this.duration, this.done);
   final String item;
@@ -154,6 +172,9 @@ class Library extends ChangeNotifier {
           disabled.add(id);
         case 'favorite':
           favorites[id] = Binding(value);
+        case 'status':
+          final parsed = WatchStatus.parse(value);
+          if (parsed != null) statuses[id] = parsed;
         case 'follow':
           follows[id] = Follow.fromJson(value);
         case 'watch':
@@ -368,6 +389,7 @@ class Library extends ChangeNotifier {
   bool _closed = false;
   final remote = <String, Binding>{};
   final favorites = <String, Binding>{};
+  final statuses = <String, WatchStatus>{};
   final follows = <String, Follow>{};
   final history = <String, Watch>{};
   final links = <String, String>{};
@@ -548,11 +570,36 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  WatchStatus statusOf(String work) {
+    final explicit = statuses[work];
+    if (explicit != null) return explicit;
+    if (follows.containsKey(work) || resume(work) != null) {
+      return WatchStatus.watching;
+    }
+    if (history.values.any((w) => w.line.work == work && w.done)) {
+      return WatchStatus.watched;
+    }
+    return WatchStatus.wish;
+  }
+
+  void setWatchStatus(Binding work, WatchStatus status) {
+    if (!favorites.containsKey(work.work)) {
+      _write('favorite', work.work, work.snapshot);
+      favorites[work.work] = work;
+    }
+    _write('status', work.work, status.name);
+    statuses[work.work] = status;
+    notifyListeners();
+  }
+
   void favorite(Binding b) {
     final remove = favorites.containsKey(b.work);
     _write('favorite', b.work, remove ? null : b.snapshot);
     if (remove) {
       favorites.remove(b.work);
+      if (statuses.remove(b.work) != null) {
+        _write('status', b.work, null);
+      }
     } else {
       favorites[b.work] = b;
     }

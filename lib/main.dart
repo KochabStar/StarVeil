@@ -336,6 +336,8 @@ enum _Shelf { favorites, follows, history }
 class _HomeState extends State<Home> {
   late int tab = lib.startTab;
   _Shelf shelfTab = _Shelf.favorites;
+  WatchStatus? statusFilter;
+  String shelfSort = 'default';
   String filter = '';
   final homeScroll = ScrollController();
   bool showTopButton = false;
@@ -678,14 +680,39 @@ class _HomeState extends State<Home> {
     onTap: () => showPage(context, Details(lib, status.follow.ref)),
   );
 
+  List<Binding> _sortedFavorites() {
+    final all = lib.favorites.values.toList();
+    final filtered = statusFilter == null
+        ? all
+        : all.where((b) => lib.statusOf(b.work) == statusFilter).toList();
+    if (shelfSort == 'title') {
+      filtered.sort((a, b) => a.title.compareTo(b.title));
+    } else if (shelfSort == 'score') {
+      double scoreOf(Binding b) =>
+          Subject.parse(b.data['subject'])?.score ?? 0;
+      filtered.sort((a, b) => scoreOf(b).compareTo(scoreOf(a)));
+    }
+    return filtered;
+  }
+
   Widget shelf(List<FollowStatus> follows) {
     final records = lib.recent.where((w) => w.line.matches(filter));
+    final allFavorites = lib.favorites.values.toList();
+    final favorites = shelfTab == _Shelf.favorites
+        ? _sortedFavorites()
+        : const <Binding>[];
+    final counts = {
+      for (final s in WatchStatus.values)
+        s: allFavorites.where((b) => lib.statusOf(b.work) == s).length,
+    };
     return _Works(
       lib,
-      shelfTab == _Shelf.favorites ? lib.favorites.values.toList() : const [],
+      favorites,
+      showStatusBadge: shelfTab == _Shelf.favorites && statusFilter == null,
       header: [
         Wrap(
           spacing: 10,
+          runSpacing: 8,
           children: [
             ActionChip(
               avatar: const Icon(Icons.folder_open, size: 18),
@@ -713,7 +740,63 @@ class _HomeState extends State<Home> {
               ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
+        if (shelfTab == _Shelf.favorites && allFavorites.isNotEmpty) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text('全部 (${allFavorites.length})'),
+                    selected: statusFilter == null,
+                    onSelected: (_) => setState(() => statusFilter = null),
+                  ),
+                ),
+                for (final s in WatchStatus.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(
+                        counts[s]! > 0 ? '${s.label} (${counts[s]})' : s.label,
+                      ),
+                      selected: statusFilter == s,
+                      onSelected: (_) => setState(() => statusFilter = s),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('排序:', style: TextStyle(fontSize: 12.5, color: context.muted)),
+              for (final (value, label) in const [
+                ('default', '默认'),
+                ('score', '评分'),
+                ('title', '片名'),
+              ])
+                ChoiceChip(
+                  label: Text(label),
+                  selected: shelfSort == value,
+                  onSelected: (_) => setState(() => shelfSort = value),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (favorites.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                '当前「${statusFilter!.label}」分类暂无作品，可在作品详情切换追番状态。',
+                style: TextStyle(color: context.muted),
+              ),
+            ),
+        ],
         if (shelfTab == _Shelf.follows) ...[
           if (follows.isEmpty)
             const Text('在作品详情点追更，即使还没有播放来源，也能在这里找到它。')
@@ -777,9 +860,11 @@ class _Works extends StatelessWidget {
     this.works, {
     required this.header,
     this.localOnly = false,
+    this.showStatusBadge = false,
     this.controller,
   });
   final bool localOnly;
+  final bool showStatusBadge;
   final Library lib;
   final List<Binding> works;
   final List<Widget> header;
@@ -803,13 +888,15 @@ class _Works extends StatelessWidget {
           ? null
           : (watch.position.inMilliseconds / watch.duration.inMilliseconds)
                 .clamp(0.0, 1.0);
-      final badge = watch == null
+      final episodeBadge = watch == null
           ? null
           : switch (watch.line.kind) {
               'regular' => '第 ${watch.line.number} 集',
               'special' => 'SP${watch.line.number}',
               _ => null,
             };
+      final badge =
+          episodeBadge ?? (showStatusBadge ? lib.statusOf(b.work).label : null);
       return PosterCard(
         title: b.title,
         poster: Poster(
@@ -1055,6 +1142,142 @@ class _DetailsState extends State<Details> {
   int tab = 0;
   String? loadError;
   RuleAccessException? access;
+  List<SubjectComment> comments = const [];
+  bool commentsLoaded = false,
+      loadingComments = false,
+      loadingMoreComments = false,
+      hasMoreComments = false,
+      commentsFailed = false;
+  int commentsOffset = 0;
+  List<SubjectCharacter> characters = const [];
+  bool charactersLoaded = false,
+      loadingCharacters = false,
+      charactersFailed = false;
+  List<SubjectRelation> relations = const [];
+  bool relationsLoaded = false,
+      loadingRelations = false,
+      relationsFailed = false;
+  List<SubjectPerson> persons = const [];
+  bool personsLoaded = false, loadingPersons = false, personsFailed = false;
+
+  void _selectTab(int next) {
+    setState(() => tab = next);
+    final id = online?.id;
+    if (id == null) return;
+    if (next == 2 && !commentsLoaded && !loadingComments) {
+      _loadComments(id);
+    } else if (next == 3 && !charactersLoaded && !loadingCharacters) {
+      _loadCharacters(id);
+    } else if (next == 4 && !relationsLoaded && !loadingRelations) {
+      _loadRelations(id);
+    } else if (next == 5 && !personsLoaded && !loadingPersons) {
+      _loadPersons(id);
+    }
+  }
+
+  Future<void> _loadComments(int id, {bool more = false}) async {
+    if (more && (loadingMoreComments || !hasMoreComments)) return;
+    setState(() {
+      if (more) {
+        loadingMoreComments = true;
+      } else {
+        loadingComments = true;
+        commentsFailed = false;
+        commentsOffset = 0;
+      }
+    });
+    try {
+      final fetched = await lib.bangumi.comments(
+        id,
+        offset: more ? commentsOffset : 0,
+      );
+      if (!mounted) return;
+      setState(() {
+        comments = more ? [...comments, ...fetched] : fetched;
+        commentsLoaded = true;
+        commentsOffset = (more ? commentsOffset : 0) + Bangumi.pageSize;
+        hasMoreComments = fetched.length >= Bangumi.pageSize;
+      });
+    } on Exception {
+      if (mounted) setState(() => commentsFailed = true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          loadingComments = false;
+          loadingMoreComments = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadCharacters(int id, {bool refresh = false}) async {
+    setState(() {
+      loadingCharacters = true;
+      charactersFailed = false;
+    });
+    try {
+      final result = await lib.bangumi.characters(
+        id,
+        persist: !lib.private,
+        refresh: refresh,
+      );
+      if (!mounted) return;
+      setState(() {
+        characters = result.data;
+        charactersLoaded = true;
+      });
+    } on Exception {
+      if (mounted) setState(() => charactersFailed = true);
+    } finally {
+      if (mounted) setState(() => loadingCharacters = false);
+    }
+  }
+
+  Future<void> _loadRelations(int id, {bool refresh = false}) async {
+    setState(() {
+      loadingRelations = true;
+      relationsFailed = false;
+    });
+    try {
+      final result = await lib.bangumi.relations(
+        id,
+        persist: !lib.private,
+        refresh: refresh,
+      );
+      if (!mounted) return;
+      setState(() {
+        relations = result.data;
+        relationsLoaded = true;
+      });
+    } on Exception {
+      if (mounted) setState(() => relationsFailed = true);
+    } finally {
+      if (mounted) setState(() => loadingRelations = false);
+    }
+  }
+
+  Future<void> _loadPersons(int id, {bool refresh = false}) async {
+    setState(() {
+      loadingPersons = true;
+      personsFailed = false;
+    });
+    try {
+      final result = await lib.bangumi.persons(
+        id,
+        persist: !lib.private,
+        refresh: refresh,
+      );
+      if (!mounted) return;
+      setState(() {
+        persons = result.data;
+        personsLoaded = true;
+      });
+    } on Exception {
+      if (mounted) setState(() => personsFailed = true);
+    } finally {
+      if (mounted) setState(() => loadingPersons = false);
+    }
+  }
 
   @override
   void initState() {
@@ -1321,6 +1544,10 @@ class _DetailsState extends State<Details> {
       final tabs = [
         '概览',
         episodes.isEmpty ? '选集' : '选集 (${episodes.length})',
+        '吐槽',
+        '角色',
+        '关联',
+        '制作人员',
       ];
       final hasFab =
           start != null ||
@@ -1382,7 +1609,7 @@ class _DetailsState extends State<Details> {
               DetailsTabStrip(
                 tabs: tabs,
                 index: tab,
-                onChanged: (i) => setState(() => tab = i),
+                onChanged: _selectTab,
               ),
               const SizedBox(height: 4),
             ],
@@ -1435,6 +1662,54 @@ class _DetailsState extends State<Details> {
                               style: TextStyle(color: context.muted),
                             ),
                           ),
+                      ] else if (showTabs && tab == 2) ...[
+                        SubjectCommentsView(
+                          comments: comments,
+                          loading: loadingComments,
+                          loadingMore: loadingMoreComments,
+                          hasMore: hasMoreComments,
+                          failed: commentsFailed,
+                          onRetry: () => _loadComments(online!.id),
+                          onLoadMore: () => _loadComments(online!.id, more: true),
+                        ),
+                      ] else if (showTabs && tab == 3) ...[
+                        SubjectCharactersView(
+                          characters: characters,
+                          loading: loadingCharacters,
+                          failed: charactersFailed,
+                          onRetry: () =>
+                              _loadCharacters(online!.id, refresh: true),
+                        ),
+                      ] else if (showTabs && tab == 4) ...[
+                        SubjectRelationsView(
+                          relations: relations,
+                          loading: loadingRelations,
+                          failed: relationsFailed,
+                          onRetry: () =>
+                              _loadRelations(online!.id, refresh: true),
+                          onOpenAnime: (rel) {
+                            final target = Subject.parse({
+                              'id': rel.id,
+                              'type': 2,
+                              'name': rel.original,
+                              'name_cn': rel.title,
+                              if (rel.image.isNotEmpty)
+                                'images': {'common': rel.image},
+                            });
+                            if (target == null) return;
+                            showPage(
+                              context,
+                              Details(lib, target.reference, online: target),
+                            );
+                          },
+                        ),
+                      ] else if (showTabs && tab == 5) ...[
+                        SubjectStaffView(
+                          persons: persons,
+                          loading: loadingPersons,
+                          failed: personsFailed,
+                          onRetry: () => _loadPersons(online!.id, refresh: true),
+                        ),
                       ] else ...[
                         if (online == null &&
                             subjectId != null &&

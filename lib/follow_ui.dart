@@ -13,7 +13,55 @@ class FollowActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (work.local) return favorite;
+    final saved = lib.favorites.containsKey(work.work);
+    final statusButton = saved
+        ? PopupMenuButton<WatchStatus>(
+            tooltip: '切换追番状态',
+            initialValue: lib.statusOf(work.work),
+            onSelected: (status) => lib.setWatchStatus(work, status),
+            itemBuilder: (_) => [
+              for (final s in WatchStatus.values)
+                PopupMenuItem(
+                  value: s,
+                  child: Row(
+                    children: [
+                      if (lib.statusOf(work.work) == s)
+                        Icon(Icons.check_rounded, size: 18, color: context.mint)
+                      else
+                        const SizedBox(width: 18),
+                      const SizedBox(width: 8),
+                      Text(s.label),
+                    ],
+                  ),
+                ),
+            ],
+            child: IgnorePointer(
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  shape: const StadiumBorder(),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+                onPressed: () {},
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(lib.statusOf(work.work).label),
+                    const SizedBox(width: 2),
+                    const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                  ],
+                ),
+              ),
+            ),
+          )
+        : null;
+    if (work.local) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [favorite, ?statusButton],
+      );
+    }
     final follow = lib.follows[work.work];
     return Wrap(
       spacing: 8,
@@ -21,7 +69,9 @@ class FollowActions extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         favorite,
+        ?statusButton,
         OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
           icon: Icon(follow == null ? Icons.add : Icons.check),
           label: Text(follow == null ? '追更' : '已追更'),
           onPressed: () => lib.setFollowing(work, follow == null),
