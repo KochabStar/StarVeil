@@ -293,4 +293,26 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  test('弹幕支持正则屏蔽、重复刷屏合并与繁体转简体并持久化', () {
+    final style = CommentStyle(
+      blocked: r'剧透, /^刷屏\d+$/, /[无效正则/',
+      mergeDuplicates: true,
+      simplifyChinese: true,
+    );
+    final restored = CommentStyle.fromJson(style.data);
+    expect(restored.mergeDuplicates, isTrue);
+    expect(restored.simplifyChinese, isTrue);
+
+    final raw = [
+      const TimedComment(1000, '這畫質太厲害了', CommentMode.scroll, 0xffffff),
+      const TimedComment(2000, '这画质太厉害了', CommentMode.scroll, 0xffffff),
+      const TimedComment(3000, '這畫質太厲害了', CommentMode.scroll, 0xffffff),
+      const TimedComment(4000, '刷屏123', CommentMode.scroll, 0xffffff),
+      const TimedComment(4500, '前方剧透警告', CommentMode.top, 0xffffff),
+      const TimedComment(10000, '這畫質太厲害了', CommentMode.scroll, 0xffffff),
+    ];
+    final out = restored.filter(raw);
+    expect(out.map((e) => e.text).toList(), ['这画质太厉害了 ×3', '这画质太厉害了']);
+  });
 }

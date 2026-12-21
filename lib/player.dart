@@ -1,10 +1,11 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, File, Platform;
 import 'dart:math';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'comment_panel.dart';
 import 'danmaku.dart';
@@ -87,6 +88,136 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Timer? toastTimer;
   final episodeScroll = ScrollController();
   Timer? autoTimer;
+  int autoCountdown = 0;
+  Episode? autoNextEpisode;
+  double brightness = 1.0;
+  bool verticalBrightness = false;
+  bool capturingScreenshot = false;
+  ({IconData icon, String label, double value})? adjustHud;
+  Timer? hudTimer;
+
+  void cancelAutoNext({bool notify = false}) {
+    autoTimer?.cancel();
+    autoTimer = null;
+    autoCountdown = 0;
+    autoNextEpisode = null;
+    if (notify && mounted) setState(() {});
+  }
+
+  void showAdjustHud(IconData icon, String label, double value) {
+    if (!mounted) return;
+    hudTimer?.cancel();
+    setState(
+      () => adjustHud = (icon: icon, label: label, value: value.clamp(0, 1)),
+    );
+    hudTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => adjustHud = null);
+    });
+  }
+
+  void adjustBrightness(double delta) {
+    if (!ready) return;
+    brightness = (brightness + delta).clamp(0.2, 1.0);
+    final pct = ((brightness - 0.2) / 0.8 * 100).round().clamp(0, 100);
+    showAdjustHud(
+      pct < 35
+          ? Icons.brightness_low_rounded
+          : pct < 75
+          ? Icons.brightness_medium_rounded
+          : Icons.brightness_high_rounded,
+      '亮度 $pct%',
+      pct / 100,
+    );
+  }
+
+  Future<void> captureScreenshot() async {
+    final p = player;
+    if (!ready || p == null || capturingScreenshot) return;
+    capturingScreenshot = true;
+    try {
+      final bytes = await p.screenshot(format: 'image/png');
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        notice('当前帧无法截图');
+        return;
+      }
+      final stamp = clock(position).replaceAll(':', '-');
+      final safeTitle = episode.info.title
+          .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_')
+          .replaceAll(RegExp(r'_+'), '_');
+      final fileName = 'StarVeil_${safeTitle}_$stamp.png';
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('视频截图'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 540),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 320),
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '${episode.info.title} · ${episode.info.label} · ${clock(position)}',
+                  style: TextStyle(fontSize: 12.5, color: context.muted),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('关闭'),
+            ),
+            FilledButton.icon(
+              onPressed: () async {
+                Navigator.pop(c);
+                await _saveScreenshotBytes(bytes, fileName);
+              },
+              icon: const Icon(Icons.save_alt_rounded, size: 18),
+              label: const Text('保存图片'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      notice('截图失败');
+    } finally {
+      capturingScreenshot = false;
+    }
+  }
+
+  Future<void> _saveScreenshotBytes(Uint8List bytes, String fileName) async {
+    try {
+      String? targetPath;
+      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        final location = await getSaveLocation(
+          suggestedName: fileName,
+          acceptedTypeGroups: const [
+            XTypeGroup(label: 'PNG 图片', extensions: ['png']),
+          ],
+        );
+        targetPath = location?.path;
+        if (targetPath == null) return;
+      } else {
+        final docs = await getApplicationDocumentsDirectory();
+        final dir = Directory('${docs.path}/screenshots')
+          ..createSync(recursive: true);
+        targetPath = '${dir.path}/$fileName';
+      }
+      await File(targetPath).writeAsBytes(bytes, flush: true);
+      notice('已保存截图：$fileName');
+    } catch (_) {
+      notice('保存截图失败');
+    }
+  }
 
   void discardPrepared() {
     final item = prepared;
@@ -136,14 +267,23 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    autoTimer?.cancel();
-    autoTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted &&
-          session == token &&
-          done &&
-          foreground &&
-          ModalRoute.of(context)?.isCurrent == true) {
+    cancelAutoNext();
+    autoCountdown = 3;
+    autoNextEpisode = following;
+    autoTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted ||
+          session != token ||
+          !done ||
+          !foreground ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        cancelAutoNext();
+        return;
+      }
+      if (autoCountdown <= 1) {
+        cancelAutoNext();
         start(following);
+      } else {
+        setState(() => autoCountdown--);
       }
     });
     setState(() {});
@@ -328,7 +468,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     cancelResolution();
     resizeTimer?.cancel();
     outputSize = null;
-    autoTimer?.cancel();
+    cancelAutoNext();
     timeout?.cancel();
     for (final sub in subscriptions) {
       sub.cancel();
@@ -654,7 +794,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           ruleFailure = '已暂停解析，请重试';
         });
       }
-      autoTimer?.cancel();
+      cancelAutoNext();
       discardPrepared();
       triedPreload = false;
       save();
@@ -666,6 +806,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void dispose() {
     hideTimer?.cancel();
     toastTimer?.cancel();
+    hudTimer?.cancel();
+    cancelAutoNext();
     discardPrepared();
     episodeScroll.dispose();
     keyboard.dispose();
@@ -678,7 +820,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<void> seek(Duration target) async {
     final token = session;
-    autoTimer?.cancel();
+    cancelAutoNext();
     skipCredits = !options.atCredits(target, total);
     await player?.seek(target);
     if (!mounted || session != token) return;
@@ -1020,7 +1162,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final p = player!;
     final next = (p.state.volume + delta).clamp(0, 100).toDouble();
     p.setVolume(next);
-    notice('音量 ${next.round()}%');
+    final pct = next.round();
+    showAdjustHud(
+      pct == 0
+          ? Icons.volume_off_rounded
+          : pct < 50
+          ? Icons.volume_down_rounded
+          : Icons.volume_up_rounded,
+      '音量 $pct%',
+      next / 100,
+    );
   }
 
   KeyEventResult onKey(FocusNode node, KeyEvent event) {
@@ -1039,6 +1190,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!ready) return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.keyD) {
       if (event is KeyDownEvent) toggleComments();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyS) {
+      if (event is KeyDownEvent) unawaited(captureScreenshot());
       return KeyEventResult.handled;
     }
     if (!keyboard.hasPrimaryFocus) return KeyEventResult.ignored;
@@ -1133,6 +1288,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   '无痕',
                   style: TextStyle(color: Color(0xffa1d39b), fontSize: 12),
                 ),
+              ),
+            if (ready)
+              IconButton(
+                color: Colors.white,
+                tooltip: '视频截图',
+                icon: const Icon(Icons.camera_alt_outlined),
+                onPressed: captureScreenshot,
               ),
             if (ready)
               IconButton(
@@ -1268,24 +1430,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (autoTimer?.isActive == true)
-              Padding(
-                padding: const EdgeInsets.only(left: 6, bottom: 4),
-                child: Wrap(
-                  spacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '即将播放 · ${next?.info.label ?? ''}',
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                    TextButton(
-                      onPressed: () => setState(() => autoTimer?.cancel()),
-                      child: const Text('取消连播'),
-                    ),
-                  ],
-                ),
-              ),
             if (trial)
               Padding(
                 padding: const EdgeInsets.only(left: 6, bottom: 4),
@@ -1570,6 +1714,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   fit: videoFit,
                   controls: NoVideoControls,
                 ),
+              if (brightness < 0.999)
+                IgnorePointer(
+                  child: ColoredBox(
+                    color: Colors.black.withValues(
+                      alpha: (1 - brightness).clamp(0.0, 0.8),
+                    ),
+                  ),
+                ),
               if (ready &&
                   selection.style.enabled &&
                   merged.isNotEmpty &&
@@ -1616,80 +1768,141 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                         ),
                 ),
               if (ready)
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    keyboard.requestFocus();
-                    if (visible) {
-                      if (p!.state.playing) {
-                        setState(() => visible = false);
+                LayoutBuilder(
+                  builder: (context, gestureBox) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      keyboard.requestFocus();
+                      if (visible) {
+                        if (p!.state.playing) {
+                          setState(() => visible = false);
+                        } else {
+                          togglePlayback();
+                        }
                       } else {
-                        togglePlayback();
+                        reveal();
                       }
-                    } else {
+                    },
+                    onDoubleTap: changeFullscreen,
+                    onLongPressStart: (_) => startBoost(),
+                    onLongPressEnd: (_) => endBoost(),
+                    onLongPressCancel: endBoost,
+                    onHorizontalDragStart: (_) {
+                      horizontal = position.inMilliseconds.toDouble();
+                      hideTimer?.cancel();
+                    },
+                    onHorizontalDragUpdate: (d) {
+                      horizontal += d.delta.dx * 250;
+                      setState(() => dragging = bound(horizontal.round()));
+                    },
+                    onHorizontalDragEnd: (_) {
+                      if (dragging != null) seek(dragging!);
                       reveal();
-                    }
-                  },
-                  onDoubleTap: changeFullscreen,
-                  onLongPressStart: (_) => startBoost(),
-                  onLongPressEnd: (_) => endBoost(),
-                  onLongPressCancel: endBoost,
-                  onHorizontalDragStart: (_) {
-                    horizontal = position.inMilliseconds.toDouble();
-                    hideTimer?.cancel();
-                  },
-                  onHorizontalDragUpdate: (d) {
-                    horizontal += d.delta.dx * 250;
-                    setState(() => dragging = bound(horizontal.round()));
-                  },
-                  onHorizontalDragEnd: (_) {
-                    if (dragging != null) seek(dragging!);
-                    reveal();
-                  },
-                  onHorizontalDragCancel: () {
-                    setState(() => dragging = null);
-                    reveal();
-                  },
-                  onVerticalDragUpdate: (d) {
-                    if (d.delta.dy.abs() > 1.5) {
-                      volume(-d.delta.dy * 0.5);
-                    }
-                  },
-                  child: Center(
-                    child: dragging != null
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Text(
-                              '${clock(dragging!)} / ${clock(total)}',
-                              style: const TextStyle(
-                                fontSize: 20,
-                                color: Colors.white,
-                                fontFeatures: [FontFeature.tabularFigures()],
+                    },
+                    onHorizontalDragCancel: () {
+                      setState(() => dragging = null);
+                      reveal();
+                    },
+                    onVerticalDragStart: (d) {
+                      verticalBrightness =
+                          d.localPosition.dx < gestureBox.maxWidth / 2;
+                    },
+                    onVerticalDragUpdate: (d) {
+                      if (d.delta.dy.abs() > 1.5) {
+                        if (verticalBrightness) {
+                          adjustBrightness(-d.delta.dy * 0.0045);
+                        } else {
+                          volume(-d.delta.dy * 0.5);
+                        }
+                      }
+                    },
+                    child: Center(
+                      child: dragging != null
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 10,
                               ),
-                            ),
-                          )
-                        : !p!.state.playing && !done
-                        ? Container(
-                            width: 64,
-                            height: 64,
-                            decoration: const BoxDecoration(
-                              color: Colors.black45,
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.play_arrow_rounded,
-                              size: 42,
-                              color: Colors.white,
-                            ),
-                          )
-                        : null,
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Text(
+                                '${clock(dragging!)} / ${clock(total)}',
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  color: Colors.white,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            )
+                          : adjustHud != null
+                          ? Container(
+                              width: 176,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xcc182018),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: const Color(0x44a1d39b),
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        adjustHud!.icon,
+                                        color: const Color(0xffa1d39b),
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        adjustHud!.label,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: adjustHud!.value,
+                                      minHeight: 4,
+                                      backgroundColor: Colors.white24,
+                                      valueColor: const AlwaysStoppedAnimation(
+                                        Color(0xffa1d39b),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : !p!.state.playing && !done
+                          ? Container(
+                              width: 64,
+                              height: 64,
+                              decoration: const BoxDecoration(
+                                color: Colors.black45,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 42,
+                                color: Colors.white,
+                              ),
+                            )
+                          : null,
+                    ),
                   ),
                 ),
               if (speedBoosting)
@@ -1750,6 +1963,86 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+              if (autoTimer?.isActive == true && autoNextEpisode != null)
+                Positioned(
+                  right: 18,
+                  bottom: showChrome ? 94 : 24,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xe0161e16),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0x55a1d39b)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '即将播放下一集（${autoCountdown}s）',
+                          style: const TextStyle(
+                            color: Color(0xffa1d39b),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          autoNextEpisode!.info.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: (autoCountdown / 3).clamp(0.0, 1.0),
+                            minHeight: 3.5,
+                            backgroundColor: Colors.white24,
+                            valueColor: const AlwaysStoppedAnimation(
+                              Color(0xffa1d39b),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 34),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                              ),
+                              onPressed: () {
+                                final ep = autoNextEpisode!;
+                                cancelAutoNext();
+                                start(ep);
+                              },
+                              child: const Text('立即播放'),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.white70,
+                                minimumSize: const Size(0, 34),
+                              ),
+                              onPressed: () => cancelAutoNext(notify: true),
+                              child: const Text('取消连播'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               if (showChrome)
                 Positioned(
                   top: 0,
@@ -1758,6 +2051,86 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   child: _overlayTopBar(
                     fillsWindow: fillsWindow,
                     title: title,
+                  ),
+                ),
+              if (autoTimer?.isActive == true && autoNextEpisode != null)
+                Positioned(
+                  right: 18,
+                  bottom: showChrome ? 94 : 24,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xe0161e16),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0x55a1d39b)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '即将播放下一集（${autoCountdown}s）',
+                          style: const TextStyle(
+                            color: Color(0xffa1d39b),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          autoNextEpisode!.info.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: (autoCountdown / 3).clamp(0.0, 1.0),
+                            minHeight: 3.5,
+                            backgroundColor: Colors.white24,
+                            valueColor: const AlwaysStoppedAnimation(
+                              Color(0xffa1d39b),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 34),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                              ),
+                              onPressed: () {
+                                final ep = autoNextEpisode!;
+                                cancelAutoNext();
+                                start(ep);
+                              },
+                              child: const Text('立即播放'),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.white70,
+                                minimumSize: const Size(0, 34),
+                              ),
+                              onPressed: () => cancelAutoNext(notify: true),
+                              child: const Text('取消连播'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               if (showChrome)

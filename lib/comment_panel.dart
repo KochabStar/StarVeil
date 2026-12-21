@@ -106,6 +106,20 @@ class _CommentStyleEditorState extends State<CommentStyleEditor> {
         (v) => style.rows = v.round(),
       ),
       if (widget.offset != null) widget.offset!,
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('合并重复刷屏弹幕'),
+        subtitle: const Text('6 秒内相同弹幕合并显示为「文本 ×N」'),
+        value: style.mergeDuplicates,
+        onChanged: (v) => setState(() => style.mergeDuplicates = v),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('繁体弹幕转简体'),
+        subtitle: const Text('自动将常见繁体弹幕转换为简体显示'),
+        value: style.simplifyChinese,
+        onChanged: (v) => setState(() => style.simplifyChinese = v),
+      ),
       const SizedBox(height: 8),
       TextFormField(
         initialValue: style.blocked,
@@ -113,7 +127,7 @@ class _CommentStyleEditorState extends State<CommentStyleEditor> {
         maxLength: 512,
         decoration: const InputDecoration(
           labelText: '屏蔽词',
-          hintText: '用逗号或换行分隔',
+          hintText: '用逗号或换行分隔，支持 /正则/ 语法',
         ),
         onChanged: (v) => style.blocked = v,
       ),
