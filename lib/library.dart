@@ -839,6 +839,20 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  void removeWatch(String item) {
+    if (!history.containsKey(item)) return;
+    _write('watch', item, null);
+    history.remove(item);
+    notifyListeners();
+  }
+
+  void clearHistory() {
+    if (history.isEmpty) return;
+    db.execute('DELETE FROM library WHERE category=?', ['watch']);
+    history.clear();
+    notifyListeners();
+  }
+
   Iterable<Source> get searchable =>
       sources.values.where((s) => s.search != null && !disabled.contains(s.id));
 

@@ -44,11 +44,33 @@ class PlaybackOptions {
       outro > 0 && valid(total) && position >= total - Duration(seconds: outro);
 }
 
-Episode? adjacent(Episode episode, List<Episode> list) => list
+const playbackRates = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+double stepPlaybackRate(double current, int direction) {
+  var nearest = 0;
+  var bestDiff = (playbackRates[0] - current).abs();
+  for (var i = 1; i < playbackRates.length; i++) {
+    final diff = (playbackRates[i] - current).abs();
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      nearest = i;
+    }
+  }
+  final target = (nearest + direction).clamp(0, playbackRates.length - 1);
+  return playbackRates[target];
+}
+
+String formatPlaybackRate(double rate) {
+  if (rate == rate.roundToDouble()) return '${rate.toStringAsFixed(1)}×';
+  final text = rate.toStringAsFixed(2);
+  return '${text.endsWith('0') ? text.substring(0, text.length - 1) : text}×';
+}
+
+Episode? adjacent(Episode episode, List<Episode> list, {int offset = 1}) => list
     .where(
       (e) =>
           e.info.group == episode.info.group &&
-          e.info.number == episode.info.number + 1 &&
+          e.info.number == episode.info.number + offset &&
           e.lines.isNotEmpty,
     )
     .firstOrNull;
@@ -148,6 +170,48 @@ VideoController videoController(
   ),
 );
 
+Future<void> _setMpvProperty(
+  NativePlayer native,
+  String name,
+  String value,
+) async {
+  try {
+    await native.setProperty(name, value);
+  } catch (_) {
+    // 部分平台或测试环境可能不支持该 mpv 属性。
+  }
+}
+
+/// 为在线流配置缓冲与断线重连，并为 HLS 放宽分片扩展名限制。
+Future<void> configurePlayerCache(
+  Player player, {
+  required bool isOnline,
+  required bool isHls,
+}) async {
+  final platform = player.platform;
+  if (platform is! NativePlayer) return;
+  try {
+    await platform.waitForPlayerInitialization;
+  } catch (_) {
+    return;
+  }
+  if (isOnline) {
+    await _setMpvProperty(platform, 'cache', 'yes');
+    await _setMpvProperty(platform, 'demuxer-max-bytes', '67108864');
+    await _setMpvProperty(platform, 'demuxer-max-back-bytes', '33554432');
+    await _setMpvProperty(platform, 'demuxer-readahead-secs', '30');
+    await _setMpvProperty(
+      platform,
+      'stream-lavf-o',
+      'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+    );
+  }
+  if (isHls) {
+    await _setMpvProperty(platform, 'demuxer-lavf-format', 'hls');
+    await _setMpvProperty(platform, 'demuxer-lavf-o', 'allowed_extensions=ALL');
+  }
+}
+
 class PreparedVideo {
   PreparedVideo(this.binding, {required this.hardwareDecode})
     : player = Player();
@@ -163,6 +227,12 @@ class PreparedVideo {
     final url = await address(binding);
     if (disposed) return;
     video;
+    await configurePlayerCache(
+      player,
+      isOnline: !binding.local && !binding.offline,
+      isHls: url.toLowerCase().contains('.m3u8'),
+    );
+    if (disposed) return;
     await player.open(Media(url), play: false);
     if (disposed) return;
     if (player.state.duration == Duration.zero) {

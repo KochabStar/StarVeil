@@ -27,6 +27,7 @@ import 'placeholder_card.dart';
 import 'player.dart';
 import 'posters.dart';
 import 'rule_editor.dart';
+import 'shelf_ui.dart';
 import 'theme.dart';
 import 'subscriptions.dart';
 import 'site_browser.dart';
@@ -39,6 +40,12 @@ void main(List<String> args) {
     yield LicenseEntryWithLineBreaks([
       'Anime4K',
     ], await rootBundle.loadString('assets/anime4k/LICENSE'));
+    yield LicenseEntryWithLineBreaks([
+      'ArtCNN',
+    ], await rootBundle.loadString('assets/shaders/LICENSE_ArtCNN.txt'));
+    yield LicenseEntryWithLineBreaks([
+      'AMD FidelityFX (FSR / CAS)',
+    ], await rootBundle.loadString('assets/shaders/LICENSE_AMD.txt'));
   });
   final portable = Platform.isWindows && args.contains('--portable');
   runApp(
@@ -332,11 +339,9 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-enum _Shelf { favorites, follows, history }
-
 class _HomeState extends State<Home> {
   late int tab = lib.startTab;
-  _Shelf shelfTab = _Shelf.favorites;
+  ShelfTab shelfTab = ShelfTab.favorites;
   HomeTab homeTab = HomeTab.library;
   String? selectedHeroWork;
   int homeWeekday = DateTime.now().weekday;
@@ -352,6 +357,7 @@ class _HomeState extends State<Home> {
   String pendingSearch = '';
   int searchTicket = 0;
   final homeSearch = TextEditingController();
+  final historySearch = TextEditingController();
   final homeScroll = ScrollController();
   bool showTopButton = false;
   Library get lib => widget.lib;
@@ -379,6 +385,7 @@ class _HomeState extends State<Home> {
   void dispose() {
     homeScroll.removeListener(_onHomeScroll);
     homeSearch.dispose();
+    historySearch.dispose();
     homeScroll.dispose();
     super.dispose();
   }
@@ -459,7 +466,7 @@ class _HomeState extends State<Home> {
 
   void history() => setState(() {
     tab = 2;
-    shelfTab = _Shelf.history;
+    shelfTab = ShelfTab.history;
   });
 
   @override
@@ -725,7 +732,7 @@ class _HomeState extends State<Home> {
           trailing: TextButton.icon(
             onPressed: () => setState(() {
               tab = 2;
-              shelfTab = _Shelf.follows;
+              shelfTab = ShelfTab.follows;
             }),
             label: Text('全部追更（${follows.length}）'),
             icon: const Icon(Icons.chevron_right_rounded, size: 18),
@@ -886,10 +893,35 @@ class _HomeState extends State<Home> {
     return filtered;
   }
 
+  Future<void> confirmClearHistory() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('清空观看历史？'),
+        content: Text('将移除本机共 ${lib.history.length} 条观看进度记录，不影响收藏和追更。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      lib.clearHistory();
+      historySearch.clear();
+      setState(() => filter = '');
+    }
+  }
+
   Widget shelf(List<FollowStatus> follows) {
-    final records = lib.recent.where((w) => w.line.matches(filter));
+    final records = lib.recent.where((w) => w.line.matches(filter)).toList();
     final allFavorites = lib.favorites.values.toList();
-    final favorites = shelfTab == _Shelf.favorites
+    final favorites = shelfTab == ShelfTab.favorites
         ? _sortedFavorites()
         : const <Binding>[];
     final counts = {
@@ -899,147 +931,138 @@ class _HomeState extends State<Home> {
     return _Works(
       lib,
       favorites,
-      showStatusBadge: shelfTab == _Shelf.favorites && statusFilter == null,
+      showStatusBadge: shelfTab == ShelfTab.favorites && statusFilter == null,
       header: [
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            ActionChip(
-              avatar: const Icon(Icons.folder_open, size: 18),
-              label: const Text('本地视频'),
-              onPressed: () => showPage(
-                context,
-                LocalVideos(lib, (b) => play(context, lib, Episode(b, [b]))),
-              ),
-            ),
-            if (lib.downloads.available)
-              ActionChip(
-                avatar: const Icon(Icons.download_done, size: 18),
-                label: const Text('离线下载'),
-                onPressed: () => showDownloads(context, lib),
-              ),
-            for (final page in _Shelf.values)
-              ChoiceChip(
-                label: Text(switch (page) {
-                  _Shelf.favorites => '收藏',
-                  _Shelf.follows => '追更',
-                  _Shelf.history => '历史',
-                }),
-                selected: shelfTab == page,
-                onSelected: (_) => setState(() => shelfTab = page),
-              ),
-          ],
+        ShelfHeaderBar(
+          tab: shelfTab,
+          onSelect: (next) => setState(() => shelfTab = next),
+          favoriteCount: allFavorites.length,
+          followCount: follows.length,
+          historyCount: lib.history.length,
+          localVideoCount: lib.videos.length,
+          onLocalVideos: () => showPage(
+            context,
+            LocalVideos(lib, (b) => play(context, lib, Episode(b, [b]))),
+          ),
+          showDownloads: lib.downloads.available,
+          downloadCount: lib.downloads.tasks.length,
+          onDownloads: () => showDownloads(context, lib),
         ),
-        const SizedBox(height: 14),
-        if (shelfTab == _Shelf.favorites && allFavorites.isNotEmpty) ...[
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    label: Text('全部 (${allFavorites.length})'),
-                    selected: statusFilter == null,
-                    onSelected: (_) => setState(() => statusFilter = null),
-                  ),
-                ),
-                for (final s in WatchStatus.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(
-                        counts[s]! > 0 ? '${s.label} (${counts[s]})' : s.label,
-                      ),
-                      selected: statusFilter == s,
-                      onSelected: (_) => setState(() => statusFilter = s),
-                    ),
-                  ),
-              ],
-            ),
+        if (shelfTab == ShelfTab.favorites && allFavorites.isNotEmpty) ...[
+          ShelfFavoritesControls(
+            totalCount: allFavorites.length,
+            counts: counts,
+            statusFilter: statusFilter,
+            sort: shelfSort,
+            onStatus: (next) => setState(() => statusFilter = next),
+            onSort: (next) => setState(() => shelfSort = next),
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text('排序:', style: TextStyle(fontSize: 12.5, color: context.muted)),
-              for (final (value, label) in const [
-                ('default', '默认'),
-                ('score', '评分'),
-                ('title', '片名'),
-              ])
-                ChoiceChip(
-                  label: Text(label),
-                  selected: shelfSort == value,
-                  onSelected: (_) => setState(() => shelfSort = value),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
           if (favorites.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(
-                '当前「${statusFilter!.label}」分类暂无作品，可在作品详情切换追番状态。',
-                style: TextStyle(color: context.muted),
-              ),
+            ShelfEmptyCard(
+              icon: Icons.filter_list_off_rounded,
+              title: '「${statusFilter!.label}」暂无作品',
+              subtitle: '可在作品详情页切换追看状态，或查看全部收藏。',
+              actionLabel: '查看全部',
+              onAction: () => setState(() => statusFilter = null),
             ),
         ],
-        if (shelfTab == _Shelf.follows) ...[
+        if (shelfTab == ShelfTab.follows) ...[
           if (follows.isEmpty)
-            const Text('在作品详情点追更，即使还没有播放来源，也能在这里找到它。')
+            ShelfEmptyCard(
+              icon: Icons.notifications_none_rounded,
+              title: '还没有追更作品',
+              subtitle: '在作品详情点追更，即使暂时没有播放来源，也能在这里跟踪更新。',
+              actionLabel: '去搜索作品',
+              onAction: () => select(1),
+            )
           else ...[
             if (follows.any((f) => f.follow.id.startsWith('bgm:')))
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.calendar_month_outlined,
-                  color: context.mint,
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Material(
+                  color: context.palette.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.calendar_month_outlined,
+                      color: context.mint,
+                      size: 20,
+                    ),
+                    title: const Text(
+                      '查看新番时间表',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      lib.private
+                          ? '无痕观看期间不更新本机放送表'
+                          : lib.hasSchedule
+                          ? '已加载 Bangumi 放送表，实际资源以来源为准'
+                          : '打开后按 Bangumi 放送表提示今日播出',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => discover(context, lib, BrowseTab.calendar),
+                  ),
                 ),
-                title: const Text('查看新番时间表'),
-                subtitle: Text(
-                  lib.private
-                      ? '无痕观看期间不更新本机放送表'
-                      : lib.hasSchedule
-                      ? '已加载 Bangumi 放送表，实际资源以来源为准'
-                      : '打开后按 Bangumi 放送表提示今日播出',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => discover(context, lib, BrowseTab.calendar),
               ),
             Padding(
-              padding: EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.only(bottom: 10),
               child: Text(
                 '仅统计已加载的正片。导入或刷新来源后，新集会在首页提醒。',
-                style: TextStyle(color: context.muted),
+                style: TextStyle(fontSize: 12.5, color: context.muted),
               ),
             ),
             for (final status in follows) followCard(status),
           ],
-        ] else if (shelfTab == _Shelf.history) ...[
-          TextFormField(
-            initialValue: filter,
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: '搜索本机片名或集号',
-            ),
+        ] else if (shelfTab == ShelfTab.history) ...[
+          ShelfHistorySearchBar(
+            controller: historySearch,
+            hasQuery: filter.isNotEmpty,
+            hasHistory: lib.history.isNotEmpty,
             onChanged: (s) => setState(() => filter = s),
+            onClearQuery: () {
+              historySearch.clear();
+              setState(() => filter = '');
+            },
+            onClearAll: confirmClearHistory,
           ),
-          if (records.isEmpty) const Section('没有匹配的观看记录'),
+          const SizedBox(height: 14),
+          if (records.isEmpty)
+            ShelfEmptyCard(
+              icon: Icons.history_rounded,
+              title: lib.history.isEmpty ? '暂无观看记录' : '没有匹配的观看记录',
+              subtitle: lib.history.isEmpty
+                  ? '播放影视、番剧或本地视频后，进度会自动保存在这里。'
+                  : '试试换一个片名关键词或清除筛选。',
+              actionLabel: filter.isNotEmpty ? '清除筛选' : null,
+              onAction: filter.isNotEmpty
+                  ? () {
+                      historySearch.clear();
+                      setState(() => filter = '');
+                    }
+                  : null,
+            ),
           for (final w in records)
-            ListTile(
-              leading: const Icon(Icons.play_circle_outline),
-              title: Text(w.line.title),
-              subtitle: Text(
-                '${w.line.label} · ${w.done ? '已看' : clock(w.position)}',
+            ShelfHistoryCard(
+              watch: w,
+              subject: Subject.parse(
+                w.line.data['subject'] ??
+                    lib.favorites[w.line.work]?.data['subject'] ??
+                    lib.follows[w.line.work]?.ref.data['subject'],
               ),
-              onTap: () => resume(context, lib, w),
+              onResume: () => resume(context, lib, w),
+              onDetails: () => showPage(context, Details(lib, w.line)),
+              onRemove: () => lib.removeWatch(w.item),
             ),
         ] else if (lib.favorites.isEmpty)
-          const Text('在作品详情点收藏，就能在这里找到它。'),
+          ShelfEmptyCard(
+            icon: Icons.bookmark_border_rounded,
+            title: '还没有收藏作品',
+            subtitle: '在作品详情点收藏，就能按在看、想看、看过分类整理片库。',
+            actionLabel: '去搜索作品',
+            onAction: () => select(1),
+          ),
       ],
     );
   }

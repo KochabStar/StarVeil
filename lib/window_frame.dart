@@ -97,9 +97,9 @@ AppBar windowBar({
   );
 }
 
-Future<Object?> _invoke(String method) async {
+Future<Object?> _invoke(String method, [Object? arguments]) async {
   try {
-    return await _channel.invokeMethod<Object>(method);
+    return await _channel.invokeMethod<Object>(method, arguments);
   } on MissingPluginException {
     // 非 Windows 宿主运行组件测试时没有原生窗口。
     return null;
@@ -107,6 +107,11 @@ Future<Object?> _invoke(String method) async {
     // 窗口销毁时可能仍有排队中的命令。
     return null;
   }
+}
+
+Future<void> setWindowAlwaysOnTop(bool enabled) async {
+  if (defaultTargetPlatform != TargetPlatform.windows) return;
+  await _invoke('setAlwaysOnTop', enabled);
 }
 
 // 应用只有一个顶层窗口，所有路由共享最大化状态。

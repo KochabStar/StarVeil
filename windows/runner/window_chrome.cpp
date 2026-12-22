@@ -56,6 +56,17 @@ class WindowChrome {
       const auto& method = call.method_name();
       if (method == "isMaximized")
         return reply->Success(EncodableValue(IsZoomed(window) != FALSE));
+      if (method == "isAlwaysOnTop") {
+        const auto ex_style = GetWindowLongPtr(window, GWL_EXSTYLE);
+        return reply->Success(EncodableValue((ex_style & WS_EX_TOPMOST) != 0));
+      }
+      if (method == "setAlwaysOnTop") {
+        const auto* enabled = std::get_if<bool>(call.arguments());
+        const bool top = enabled != nullptr && *enabled;
+        SetWindowPos(window, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        return reply->Success();
+      }
 #ifdef _DEBUG
       if (method == "frameGeometry") {
         RECT rect{}, client{};

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
@@ -12,7 +13,10 @@ import 'package:starveil/external_player.dart';
 import 'package:starveil/library.dart';
 import 'package:starveil/main.dart';
 import 'package:starveil/placeholder_card.dart';
+import 'package:starveil/playback_options.dart';
+import 'package:starveil/settings.dart';
 import 'package:starveil/theme.dart';
+import 'package:starveil/window_frame.dart';
 
 void main() {
   test('Subject 解析并持久化评分人数、1-10 评分分布与标签', () {
@@ -571,6 +575,85 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('片库历史记录支持单条删除与清空确认，且不影响收藏', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    final s = Source.parse(
+      jsonEncode({
+        'id': 'hist',
+        'name': '综合源',
+        'version': 1,
+        'items': [
+          {
+            'id': 'ep-1',
+            'series': 'show1',
+            'title': '今天是太阳雨',
+            'episode': 1,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/show1/1.mp4',
+          },
+          {
+            'id': 'ep-2',
+            'series': 'show2',
+            'title': '葬送的芙莉莲',
+            'episode': 2,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/show2/2.mp4',
+          },
+        ],
+      }),
+    );
+    lib.install(s);
+    lib.favorite(s.items[0]);
+    lib.record(
+      Watch(
+        s.items[0].item,
+        s.items[0],
+        const Duration(minutes: 12),
+        const Duration(minutes: 45),
+        false,
+      ),
+    );
+    lib.record(
+      Watch(
+        s.items[1].item,
+        s.items[1],
+        const Duration(minutes: 10),
+        const Duration(minutes: 24),
+        false,
+      ),
+    );
+
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('片库'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('历史').last);
+    await tester.pumpAndSettle();
+    expect(find.text('今天是太阳雨'), findsOneWidget);
+    expect(find.text('葬送的芙莉莲'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('删除这条记录').first);
+    await tester.pumpAndSettle();
+    expect(lib.history.length, 1);
+
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(find.text('清空观看历史？'), findsOneWidget);
+    await tester.tap(find.text('清空').last);
+    await tester.pumpAndSettle();
+    expect(lib.history, isEmpty);
+    expect(find.text('暂无观看记录'), findsOneWidget);
+    expect(lib.favorites.containsKey(s.items[0].work), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('外观设置支持 OLED 纯黑模式与多套主题配色实时生效，外部播放器地址校验安全', (tester) async {
     expect(isSafeExternalTarget('https://example.org/video.mp4'), isTrue);
     expect(isSafeExternalTarget('https://user:pass@example.org/a.mp4'), isFalse);
@@ -599,6 +682,110 @@ void main() {
     await tester.tap(find.text('深海靛蓝'));
     await tester.pumpAndSettle();
     expect(lib.themeAccent, ThemeAccent.ocean);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('播放器倍速步进、格式化与上下集邻接查询正确工作', () {
+    expect(playbackRates, [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]);
+    expect(stepPlaybackRate(1.0, 1), 1.25);
+    expect(stepPlaybackRate(1.0, -1), 0.75);
+    expect(stepPlaybackRate(0.5, -1), 0.5);
+    expect(stepPlaybackRate(3.0, 1), 3.0);
+    expect(formatPlaybackRate(1.0), '1.0×');
+    expect(formatPlaybackRate(1.25), '1.25×');
+    expect(formatPlaybackRate(2.5), '2.5×');
+
+    final source = Source.parse(
+      jsonEncode({
+        'id': 'adj-test',
+        'name': '测试源',
+        'version': 1,
+        'items': [
+          {
+            'id': 'ep1',
+            'title': '星辰',
+            'series': 's1',
+            'episode': 1,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/1.mp4',
+          },
+          {
+            'id': 'ep2',
+            'title': '星辰',
+            'series': 's1',
+            'episode': 2,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/2.mp4',
+          },
+          {
+            'id': 'ep3',
+            'title': '星辰',
+            'series': 's1',
+            'episode': 3,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/3.mp4',
+          },
+        ],
+      }),
+    );
+    final eps = [for (final item in source.items) Episode(item, [item])];
+    expect(adjacent(eps[1], eps)?.id, eps[2].id);
+    expect(adjacent(eps[1], eps, offset: -1)?.id, eps[0].id);
+    expect(adjacent(eps[0], eps, offset: -1), isNull);
+    expect(adjacent(eps[2], eps), isNull);
+  });
+
+  testWidgets('播放控制设置页展示新增快捷键且 Windows 置顶通道正确传参', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    const window = MethodChannel('app.starveil/window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(window, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(window, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+    await setWindowAlwaysOnTop(true);
+    await setWindowAlwaysOnTop(false);
+    expect(
+      calls
+          .where((c) => c.method == 'setAlwaysOnTop')
+          .map((c) => c.arguments)
+          .toList(),
+      [true, false],
+    );
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(dark: true),
+        home: SettingsPage(
+          lib,
+          initial: SettingsSection.controls,
+          onImport: (_) {},
+          onDownloads: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('静音 / 取消静音'), findsOneWidget);
+    expect(find.text('减慢 / 加快倍速'), findsOneWidget);
+    expect(find.text('上一集 / 下一集'), findsOneWidget);
+    expect(find.text('锁定 / 解锁屏幕'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

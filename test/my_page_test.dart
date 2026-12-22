@@ -64,8 +64,8 @@ void main() {
       await back();
       await tap(find.text(wide ? '播放' : '播放设置'));
       await tap(find.text('超分辨率'));
-      await tap(find.text('轻量 · CNN S'));
-      expect(lib.upscale.label, '轻量');
+      await tap(find.text('动漫轻量 · Anime4K S'));
+      expect(lib.upscale.label, '动漫轻量');
       await back();
       await back();
       expect(find.byType(MyPage), findsOneWidget);

@@ -209,7 +209,7 @@ class _SettingsPageState extends State<SettingsPage> {
   List<Widget> detail(BuildContext context, SettingsSection category) {
     if (upscale) {
       return [
-        _Group('Anime4K 档位', [
+        _Group('超分辨率档位', [
           UpscaleChoices(
             lib.upscale,
             lib.setUpscale,
@@ -233,7 +233,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _Link(
             Icons.auto_awesome_rounded,
             '超分辨率',
-            'Anime4K · ${lib.upscale.label}',
+            lib.upscale.displayTitle,
             () => setState(() {
               selected = SettingsSection.player;
               upscale = true;
@@ -328,8 +328,15 @@ class _SettingsPageState extends State<SettingsPage> {
         ]),
         const _Group('播放快捷键', [
           ListTile(title: Text('播放或暂停'), trailing: Text('空格')),
-          ListTile(title: Text('视频截图'), trailing: Text('S')),
+          ListTile(title: Text('快进 / 快退'), trailing: Text('← / →')),
           ListTile(title: Text('调节音量'), trailing: Text('↑ / ↓')),
+          ListTile(title: Text('静音 / 取消静音'), trailing: Text('M')),
+          ListTile(title: Text('减慢 / 加快倍速'), trailing: Text('[ / ]')),
+          ListTile(title: Text('恢复 1.0× 倍速'), trailing: Text('\\ / Backspace')),
+          ListTile(title: Text('上一集 / 下一集'), trailing: Text('P / N')),
+          ListTile(title: Text('切换画面比例'), trailing: Text('C')),
+          ListTile(title: Text('锁定 / 解锁屏幕'), trailing: Text('L')),
+          ListTile(title: Text('视频截图'), trailing: Text('S')),
           ListTile(title: Text('切换全屏'), trailing: Text('F / F11')),
           ListTile(title: Text('显示或隐藏弹幕'), trailing: Text('D')),
         ]),
@@ -572,7 +579,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _Link(
             Icons.description_outlined,
             '开源许可',
-            'Flutter、Anime4K 与第三方组件',
+            'Flutter、Anime4K、ArtCNN、AMD FSR 与第三方组件',
             () => showLicensePage(
               context: context,
               applicationName: 'StarVeil',

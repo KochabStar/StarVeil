@@ -7,29 +7,121 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
-enum UpscaleMode {
-  off('关闭', '', '保留播放器原始画面'),
-  light('轻量', 'S', '优先流畅，建议手机先试用'),
-  balanced('均衡', 'M', '兼顾细节与流畅度'),
-  quality('高画质', 'VL', '显卡负载较高，可能增加功耗');
+import 'theme.dart';
 
-  const UpscaleMode(this.label, this.model, this.description);
+enum UpscaleGroup { general, anime }
+
+enum UpscaleMode {
+  off(
+    '关闭',
+    '',
+    '保留播放器原始画面',
+    group: null,
+    minScale: 1.0,
+    assetShaders: [],
+  ),
+  cas(
+    '清晰锐化',
+    'AMD CAS',
+    '超低负载自适应锐化，几乎不占显卡，手机与核显首选',
+    group: UpscaleGroup.general,
+    minScale: 1.01,
+    assetShaders: ['assets/shaders/CAS-scaled.glsl'],
+  ),
+  fsr(
+    '通用超分',
+    'AMD FSR',
+    '空间超分 + RCAS 锐化，影视与动漫通吃，流畅省电',
+    group: UpscaleGroup.general,
+    minScale: 1.01,
+    assetShaders: ['assets/shaders/FSR.glsl'],
+  ),
+  artCnn(
+    '影视画质',
+    'ArtCNN C4F16',
+    '神经网络超分，真人影视肤质与细节自然不油画',
+    group: UpscaleGroup.general,
+    minScale: 1.3,
+    assetShaders: ['assets/shaders/ArtCNN_C4F16.glsl'],
+  ),
+  artCnnHigh(
+    '影视旗舰',
+    'ArtCNN C4F32',
+    '高精度神经网络超分，细节更扎实，建议独立显卡使用',
+    group: UpscaleGroup.general,
+    minScale: 1.3,
+    assetShaders: ['assets/shaders/ArtCNN_C4F32.glsl'],
+  ),
+  light(
+    '动漫轻量',
+    'Anime4K S',
+    '二次元线条增强 + 防高光溢出，优先流畅，手机可先试用',
+    group: UpscaleGroup.anime,
+    minScale: 1.2,
+    assetShaders: [
+      'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
+      'assets/anime4k/Anime4K_Restore_CNN_S.glsl',
+      'assets/anime4k/Anime4K_Upscale_CNN_x2_S.glsl',
+    ],
+  ),
+  balanced(
+    '动漫均衡',
+    'Anime4K M',
+    '二次元线条增强 + 防高光溢出，兼顾细节与流畅度',
+    group: UpscaleGroup.anime,
+    minScale: 1.2,
+    assetShaders: [
+      'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
+      'assets/anime4k/Anime4K_Restore_CNN_M.glsl',
+      'assets/anime4k/Anime4K_Upscale_CNN_x2_M.glsl',
+    ],
+  ),
+  quality(
+    '动漫高画质',
+    'Anime4K VL',
+    '二次元线条还原最强，显卡负载较高，可能增加功耗',
+    group: UpscaleGroup.anime,
+    minScale: 1.2,
+    assetShaders: [
+      'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
+      'assets/anime4k/Anime4K_Restore_CNN_VL.glsl',
+      'assets/anime4k/Anime4K_Upscale_CNN_x2_VL.glsl',
+    ],
+  );
+
+  const UpscaleMode(
+    this.label,
+    this.model,
+    this.description, {
+    required this.group,
+    required this.minScale,
+    required this.assetShaders,
+  });
+
   final String label, model, description;
+  final UpscaleGroup? group;
+  final double minScale;
+  final List<String> assetShaders;
+
+  String get displayTitle => model.isEmpty ? label : '$label · $model';
+
+  List<String> get shaders => [
+    for (final path in assetShaders) path.split('/').last,
+  ];
+
   static UpscaleMode parse(Object? value) =>
       values.where((mode) => mode.name == value).firstOrNull ?? off;
-
-  List<String> get shaders => this == off
-      ? const []
-      : [
-          'Anime4K_Restore_CNN_$model.glsl',
-          'Anime4K_Upscale_CNN_x2_$model.glsl',
-        ];
 }
 
 class Anime4K {
-  // Windows 的原生纹理默认为片源尺寸，单纯放大 Flutter 组件不会触发 x2 模型。
-  static Size? output(Size source, Size viewport) {
-    if (source.isEmpty ||
+  // Windows 的原生纹理默认为片源尺寸，单纯放大 Flutter 组件不会触发着色器超分。
+  static Size? output(
+    Size source,
+    Size viewport, {
+    UpscaleMode mode = UpscaleMode.balanced,
+  }) {
+    if (mode == UpscaleMode.off ||
+        source.isEmpty ||
         viewport.isEmpty ||
         !source.isFinite ||
         !viewport.isFinite) {
@@ -39,8 +131,7 @@ class Anime4K {
       min(viewport.width / source.width, viewport.height / source.height),
       min(2.0, sqrt(3840 * 2160 / (source.width * source.height))),
     );
-    // 与着色器中的 OUTPUT / MAIN > 1.200 条件一致。
-    if (scale <= 1.2) return null;
+    if (scale <= mode.minScale) return null;
     return Size(
       (source.width * scale).roundToDouble(),
       (source.height * scale).roundToDouble(),
@@ -52,9 +143,10 @@ class Anime4K {
     Directory directory,
   ) async {
     final paths = <String>[];
-    for (final name in mode.shaders) {
+    for (final asset in mode.assetShaders) {
+      final name = asset.split('/').last;
       final file = File.fromUri(directory.uri.resolve(name));
-      final data = await rootBundle.load('assets/anime4k/$name');
+      final data = await rootBundle.load(asset);
       final bytes = Uint8List.sublistView(data);
       if (!await file.exists() ||
           await file.length() != bytes.length ||
@@ -116,8 +208,32 @@ class UpscaleChoices extends StatelessWidget {
   final ValueChanged<UpscaleMode> onChanged;
   final EdgeInsets padding;
   static String get hint => Platform.isAndroid
-      ? '开启后先修复画面。Android 的输出尺寸由播放内核决定，可能只进行修复。'
-      : '开启后先修复画面。输出宽高都超过片源的 1.2 倍时，播放器才会执行超分。';
+      ? '仅原生播放器生效。Android 输出尺寸由播放内核决定；建议先试用清晰锐化、AMD FSR 或动漫轻量。'
+      : '仅原生播放器生效。输出画面大于片源时按需执行超分（影视推荐 AMD FSR / ArtCNN，动漫推荐 Anime4K）。';
+
+  Widget _tile(UpscaleMode mode) => RadioListTile<UpscaleMode>(
+    contentPadding: padding,
+    value: mode,
+    title: Text(mode.displayTitle),
+    subtitle: Text(mode.description),
+  );
+
+  Widget _heading(BuildContext context, String text) => Padding(
+    padding: EdgeInsets.fromLTRB(
+      padding.horizontal > 0 ? padding.horizontal / 2 : 4,
+      10,
+      padding.horizontal > 0 ? padding.horizontal / 2 : 4,
+      2,
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w700,
+        color: context.mint,
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => RadioGroup<UpscaleMode>(
@@ -126,18 +242,19 @@ class UpscaleChoices extends StatelessWidget {
       if (mode != null) onChanged(mode);
     },
     child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (final mode in UpscaleMode.values)
-          RadioListTile<UpscaleMode>(
-            contentPadding: padding,
-            value: mode,
-            title: Text(
-              mode == UpscaleMode.off
-                  ? mode.label
-                  : '${mode.label} · CNN ${mode.model}',
-            ),
-            subtitle: Text(mode.description),
-          ),
+        _tile(UpscaleMode.off),
+        _heading(context, '影视与通用'),
+        for (final mode in UpscaleMode.values.where(
+          (m) => m.group == UpscaleGroup.general,
+        ))
+          _tile(mode),
+        _heading(context, '动漫专用'),
+        for (final mode in UpscaleMode.values.where(
+          (m) => m.group == UpscaleGroup.anime,
+        ))
+          _tile(mode),
       ],
     ),
   );
@@ -156,10 +273,10 @@ Future<UpscaleMode?> chooseUpscale(
     builder: (dialog) => StatefulBuilder(
       builder: (context, update) => AlertDialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        title: const Text('Anime4K 超分辨率'),
+        title: const Text('超分辨率'),
         scrollable: true,
         content: SizedBox(
-          width: 420,
+          width: 440,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -181,7 +298,7 @@ Future<UpscaleMode?> chooseUpscale(
                     );
                   },
                 ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               UpscaleChoices(selected, (mode) => update(() => selected = mode)),
               const SizedBox(height: 10),
               Text(
