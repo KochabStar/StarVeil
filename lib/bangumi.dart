@@ -255,7 +255,7 @@ class Bangumi {
   static const pageSize = 20;
   static const userAgent = String.fromEnvironment(
     'BANGUMI_USER_AGENT',
-    defaultValue: 'app.starveil/StarVeil/0.1.0',
+    defaultValue: 'app.starveil/StarVeil/0.0.1',
   );
 
   static Future<Object?> _fetch(Uri uri, Json? body) =>

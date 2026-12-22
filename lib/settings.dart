@@ -574,7 +574,9 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             title: const Text('StarVeil'),
-            subtitle: const Text('0.1.0+1 · 番剧播放器'),
+            subtitle: const Text(
+              '${String.fromEnvironment('APP_VERSION', defaultValue: '0.0.1+1')} · 影视与番剧播放器',
+            ),
           ),
           _Link(
             Icons.description_outlined,
@@ -583,7 +585,10 @@ class _SettingsPageState extends State<SettingsPage> {
             () => showLicensePage(
               context: context,
               applicationName: 'StarVeil',
-              applicationVersion: '0.1.0+1',
+              applicationVersion: const String.fromEnvironment(
+                'APP_VERSION',
+                defaultValue: '0.0.1+1',
+              ),
             ),
           ),
         ]),
