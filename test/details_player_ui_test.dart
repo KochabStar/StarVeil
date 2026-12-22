@@ -182,17 +182,99 @@ void main() {
       await tester.pumpWidget(StarVeil(lib));
       await tester.pumpAndSettle();
       expect(requests, 0);
-      expect(find.text('新番时间表'), findsOneWidget);
-      expect(find.text('动画排行榜'), findsOneWidget);
-      expect(find.text('Bangumi 搜番'), findsOneWidget);
+      expect(find.text('我的片库 (1)'), findsOneWidget);
+      expect(find.text('今日放送'), findsOneWidget);
+      expect(find.text('热门排行'), findsOneWidget);
+      expect(find.text('1 源'), findsOneWidget);
       expect(find.text('继续观看'), findsOneWidget);
       expect(find.text('10:00 / 24:00'), findsOneWidget);
       expect(find.text('剩余 14 分钟'), findsOneWidget);
-      expect(find.text('我的番剧'), findsOneWidget);
       expect(find.text('第 3 集'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('首页支持直达搜索、多部续播切换，且无痕模式不请求在线榜单', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var bangumiCalls = 0;
+    final lib = Library(
+      sqlite3.openInMemory(),
+      bangumiRequest: (_, _) async {
+        bangumiCalls++;
+        return {'data': []};
+      },
+    );
+    addTearDown(lib.dispose);
+    final s = Source.parse(
+      jsonEncode({
+        'id': 'mix',
+        'name': '综合源',
+        'version': 1,
+        'items': [
+          {
+            'id': 'sun-1',
+            'series': 'sun',
+            'title': '今天是太阳雨',
+            'episode': 12,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/sun/12.mp4',
+          },
+          {
+            'id': 'fr-1',
+            'series': 'frieren',
+            'title': '葬送的芙莉莲',
+            'episode': 18,
+            'season': 1,
+            'cut': 'tv',
+            'kind': 'regular',
+            'url': 'https://example.org/fr/18.mp4',
+          },
+        ],
+      }),
+    );
+    lib.install(s);
+    lib.record(
+      Watch(
+        s.items[0].item,
+        s.items[0],
+        const Duration(minutes: 28),
+        const Duration(minutes: 45),
+        false,
+      ),
+    );
+    lib.record(
+      Watch(
+        s.items[1].item,
+        s.items[1],
+        const Duration(minutes: 14),
+        const Duration(minutes: 24),
+        false,
+      ),
+    );
+
+    await tester.pumpWidget(StarVeil(lib));
+    await tester.pumpAndSettle();
+    expect(find.text('14:00 / 24:00'), findsOneWidget);
+    await tester.tap(find.textContaining('今天是太阳雨 ·'));
+    await tester.pumpAndSettle();
+    expect(find.text('28:00 / 45:00'), findsOneWidget);
+
+    lib.privacy(true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('今日放送'));
+    await tester.pumpAndSettle();
+    expect(bangumiCalls, 0);
+    expect(find.text('无痕观看期间不加载在线放送表与排行榜。'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, '太阳雨');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('仅搜索本机记录'), findsOneWidget);
+    expect(find.text('今天是太阳雨'), findsWidgets);
+  });
 
   testWidgets('侧边栏始终保持 Kazumi 选中态标签与一致图标，占位卡片支持多风格实时切换', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 800));

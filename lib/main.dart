@@ -337,9 +337,21 @@ enum _Shelf { favorites, follows, history }
 class _HomeState extends State<Home> {
   late int tab = lib.startTab;
   _Shelf shelfTab = _Shelf.favorites;
+  HomeTab homeTab = HomeTab.library;
+  String? selectedHeroWork;
+  int homeWeekday = DateTime.now().weekday;
+  int homeFeedRequest = 0;
+  bool homeFeedLoading = false;
+  bool homeFeedFailed = false;
+  bool homeFeedOffline = false;
+  Map<int, List<Subject>> homeCalendar = const {};
+  List<Subject> homeRanking = const [];
   WatchStatus? statusFilter;
   String shelfSort = 'default';
   String filter = '';
+  String pendingSearch = '';
+  int searchTicket = 0;
+  final homeSearch = TextEditingController();
   final homeScroll = ScrollController();
   bool showTopButton = false;
   Library get lib => widget.lib;
@@ -366,6 +378,7 @@ class _HomeState extends State<Home> {
   @override
   void dispose() {
     homeScroll.removeListener(_onHomeScroll);
+    homeSearch.dispose();
     homeScroll.dispose();
     super.dispose();
   }
@@ -378,6 +391,71 @@ class _HomeState extends State<Home> {
   }
 
   void select(int i) => setState(() => tab = i);
+
+  void submitHomeSearch(String raw) {
+    final query = raw.trim();
+    homeSearch.clear();
+    setState(() {
+      tab = 1;
+      if (query.isNotEmpty) {
+        pendingSearch = query;
+        searchTicket++;
+      }
+    });
+  }
+
+  void selectHomeTab(HomeTab next) {
+    if (homeTab == next) return;
+    setState(() {
+      homeTab = next;
+      homeFeedFailed = false;
+      homeFeedOffline = false;
+    });
+    if (lib.private) return;
+    if (next == HomeTab.calendar && homeCalendar.isEmpty) {
+      _loadHomeFeed(next);
+    } else if (next == HomeTab.ranking && homeRanking.isEmpty) {
+      _loadHomeFeed(next);
+    }
+  }
+
+  Future<void> _loadHomeFeed(HomeTab target, {bool refresh = false}) async {
+    if (lib.private || target == HomeTab.library) return;
+    final ticket = ++homeFeedRequest;
+    setState(() {
+      homeFeedLoading = true;
+      homeFeedFailed = false;
+      homeFeedOffline = false;
+    });
+    try {
+      if (target == HomeTab.calendar) {
+        final result = await lib.loadCalendar(refresh: refresh);
+        if (!mounted || ticket != homeFeedRequest) return;
+        setState(() {
+          homeCalendar = result.data;
+          homeFeedOffline = result.offline;
+        });
+      } else {
+        final result = await lib.bangumi.browse(
+          refresh: refresh,
+          persist: !lib.private,
+        );
+        if (!mounted || ticket != homeFeedRequest) return;
+        setState(() {
+          homeRanking = result.data;
+          homeFeedOffline = result.offline;
+        });
+      }
+    } on Exception {
+      if (mounted && ticket == homeFeedRequest) {
+        setState(() => homeFeedFailed = true);
+      }
+    } finally {
+      if (mounted && ticket == homeFeedRequest) {
+        setState(() => homeFeedLoading = false);
+      }
+    }
+  }
 
   void history() => setState(() {
     tab = 2;
@@ -560,7 +638,11 @@ class _HomeState extends State<Home> {
                               index: tab,
                               children: [
                                 home(follows),
-                                SearchPage(lib),
+                                SearchPage(
+                                  lib,
+                                  pendingQuery: pendingSearch,
+                                  searchTicket: searchTicket,
+                                ),
                                 shelf(follows),
                                 if (mine)
                                   MyPage(
@@ -593,94 +675,193 @@ class _HomeState extends State<Home> {
   );
 
   Widget home(List<FollowStatus> follows) {
-    final w = lib.resume();
+    final recentWorks = <Watch>[];
+    final seenWorks = <String>{};
+    for (final item in lib.recent) {
+      if (seenWorks.add(item.line.work)) {
+        recentWorks.add(item);
+        if (recentWorks.length >= 6) break;
+      }
+    }
+    final w = selectedHeroWork == null
+        ? lib.resume()
+        : recentWorks
+                  .where((item) => item.line.work == selectedHeroWork)
+                  .firstOrNull ??
+              lib.resume();
     final works = lib.works;
     final reminders = follows.where((f) => f.remind).toList()
       ..sort((a, b) => b.lastUpdate.compareTo(a.lastUpdate));
-    return _Works(
-      lib,
-      works,
-      controller: homeScroll,
-      header: [
-        HomeDiscoveryStrip(onOpen: (t) => discover(context, lib, t)),
-        const SizedBox(height: 14),
-        if (w != null || works.isEmpty)
-          HomeHeroCard(
-            resume: w,
-            hasSources: lib.sources.isNotEmpty,
-            onResume: () => resume(context, lib, w!),
-            onDetails: () => showPage(context, Details(lib, w!.line)),
-            onOpenFile: () => openVideo(context, lib),
-            onSecondaryEmpty: () => lib.sources.isEmpty
-                ? importSource(context, lib)
-                : select(1),
+    final enabledSources = lib.sources.keys
+        .where((id) => !lib.disabled.contains(id))
+        .length;
+    final today = DateTime.now().weekday;
+    final header = <Widget>[
+      HomeSearchBar(
+        controller: homeSearch,
+        sourceCount: enabledSources,
+        onSubmit: submitHomeSearch,
+        onSources: () =>
+            showSettings(context, lib, initial: SettingsSection.sources),
+      ),
+      const SizedBox(height: 14),
+      if (w != null || (works.isEmpty && homeTab == HomeTab.library))
+        HomeHeroCard(
+          resume: w,
+          hasSources: lib.sources.isNotEmpty,
+          recent: recentWorks,
+          onSelectRecent: (item) =>
+              setState(() => selectedHeroWork = item.line.work),
+          onResume: () => resume(context, lib, w!),
+          onDetails: () => showPage(context, Details(lib, w!.line)),
+          onOpenFile: () => openVideo(context, lib),
+          onSecondaryEmpty: () =>
+              lib.sources.isEmpty ? importSource(context, lib) : select(1),
+        ),
+      if (reminders.isNotEmpty) ...[
+        SectionHeader(
+          '追更提醒',
+          count: reminders.length,
+          trailing: TextButton.icon(
+            onPressed: () => setState(() {
+              tab = 2;
+              shelfTab = _Shelf.follows;
+            }),
+            label: Text('全部追更（${follows.length}）'),
+            icon: const Icon(Icons.chevron_right_rounded, size: 18),
+            iconAlignment: IconAlignment.end,
           ),
-        if (reminders.isNotEmpty) ...[
-          SectionHeader(
-            '追更提醒',
-            count: reminders.length,
-            trailing: TextButton.icon(
-              onPressed: () => setState(() {
-                tab = 2;
-                shelfTab = _Shelf.follows;
-              }),
-              label: Text('全部追更（${follows.length}）'),
-              icon: const Icon(Icons.chevron_right_rounded, size: 18),
-              iconAlignment: IconAlignment.end,
-            ),
-          ),
-          for (final status in reminders.take(3)) followCard(status),
-        ],
-        if (works.isNotEmpty)
-          SectionHeader(
-            '我的番剧',
-            count: works.length,
-            trailing: Wrap(
-              spacing: 4,
-              children: [
-                TextButton.icon(
-                  onPressed: () => openVideo(context, lib),
-                  icon: const Icon(Icons.folder_open_rounded, size: 18),
-                  label: const Text('打开文件'),
-                ),
-                TextButton.icon(
-                  onPressed: () => importSource(context, lib),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('添加来源'),
-                ),
-              ],
-            ),
-          )
-        else ...[
-          const SectionHeader('开始追番'),
-          Material(
-            color: context.palette.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(16),
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              leading: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: context.palette.primaryContainer.withValues(
-                    alpha: .7,
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(Icons.playlist_add_rounded, color: context.mint),
-              ),
-              title: const Text(
-                '管理番剧来源',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: const Text('导入规则或添加订阅，搜索番剧并选集'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () =>
-                  showSettings(context, lib, initial: SettingsSection.sources),
-            ),
-          ),
-        ],
+        ),
+        for (final status in reminders.take(3)) followCard(status),
       ],
+      HomeFeedBar(
+        tab: homeTab,
+        onSelect: selectHomeTab,
+        libraryCount: works.length,
+        weekday: homeWeekday,
+        today: today,
+        onWeekday: (day) => setState(() => homeWeekday = day),
+        onOpenFile: () => openVideo(context, lib),
+        onImportSource: () => importSource(context, lib),
+        onOpenDiscovery: () => discover(
+          context,
+          lib,
+          homeTab == HomeTab.ranking ? BrowseTab.ranking : BrowseTab.calendar,
+        ),
+      ),
+    ];
+
+    if (homeTab == HomeTab.library) {
+      return _Works(
+        lib,
+        works,
+        controller: homeScroll,
+        header: [
+          ...header,
+          if (works.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                '片库还没有作品，可以在上方搜索影视或番剧，或切换到「今日放送」「热门排行」浏览。',
+                style: TextStyle(color: context.muted, fontSize: 13),
+              ),
+            ),
+        ],
+      );
+    }
+
+    final subjects = homeTab == HomeTab.calendar
+        ? (homeCalendar[homeWeekday] ?? const <Subject>[])
+        : homeRanking;
+    final playable = lib.active
+        .where((b) => !b.pending && !b.entry)
+        .map((b) => b.work)
+        .toSet();
+    final feedHeader = <Widget>[
+      ...header,
+      if (lib.private)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            '无痕观看期间不加载在线放送表与排行榜。',
+            style: TextStyle(color: context.muted, fontSize: 13),
+          ),
+        )
+      else if (homeFeedOffline)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(
+            '暂时无法更新，正在显示上次保存的资料。',
+            style: TextStyle(color: context.mint, fontSize: 13),
+          ),
+        )
+      else if (homeFeedFailed)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '暂时无法读取 Bangumi 资料。',
+                style: TextStyle(color: context.muted, fontSize: 13),
+              ),
+              TextButton(
+                onPressed: () => _loadHomeFeed(homeTab, refresh: true),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+        )
+      else if (!homeFeedLoading && subjects.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            homeTab == HomeTab.calendar ? '这一天暂无放送条目。' : '暂无榜单资料。',
+            style: TextStyle(color: context.muted, fontSize: 13),
+          ),
+        ),
+    ];
+
+    final showSkeleton = !lib.private && homeFeedLoading;
+    final itemCount = lib.private || homeFeedFailed
+        ? 0
+        : showSkeleton
+        ? 10
+        : subjects.length;
+
+    return PosterList(
+      controller: homeScroll,
+      large: lib.largePosters,
+      header: feedHeader,
+      itemCount: itemCount,
+      itemBuilder: (context, i) {
+        if (showSkeleton) return PosterSkeletonCard(seed: i + 1);
+        final s = subjects[i];
+        final available = playable.contains(s.work);
+        return PosterCard(
+          title: s.title,
+          poster: Poster(s.id, cover: s.cover, online: true, title: s.title),
+          badge: homeTab == HomeTab.ranking && s.rank > 0 ? '#${s.rank}' : null,
+          onTap: () => showPage(context, Details(lib, s.reference, online: s)),
+          onPlay: available || lib.searchable.isNotEmpty
+              ? () => quickPlay(context, lib, s.reference, online: s)
+              : null,
+          subtitle: Wrap(
+            spacing: 5,
+            children: [
+              if (s.score > 0)
+                Text('★ ${s.rating}', style: TextStyle(color: context.amberInk)),
+              Text(
+                available ? '已有来源' : '仅资料',
+                style: TextStyle(
+                  color: available ? context.mint : context.muted,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -934,8 +1115,15 @@ class _Works extends StatelessWidget {
 }
 
 class SearchPage extends StatefulWidget {
-  const SearchPage(this.lib, {super.key});
+  const SearchPage(
+    this.lib, {
+    super.key,
+    this.pendingQuery = '',
+    this.searchTicket = 0,
+  });
   final Library lib;
+  final String pendingQuery;
+  final int searchTicket;
   @override
   State<SearchPage> createState() => _SearchPageState();
 }
@@ -948,6 +1136,29 @@ class _SearchPageState extends State<SearchPage> {
   final waiting = <String>{}, failed = <String>{}, found = <String>{};
   final access = <String, RuleAccessException>{};
   int count = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.pendingQuery.isNotEmpty) {
+      input.text = widget.pendingQuery;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) search();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.searchTicket != oldWidget.searchTicket &&
+        widget.pendingQuery.isNotEmpty) {
+      input.text = widget.pendingQuery;
+      local = false;
+      search();
+    }
+  }
+
   @override
   void dispose() {
     input.dispose();
@@ -1018,7 +1229,7 @@ class _SearchPageState extends State<SearchPage> {
           onSubmitted: (_) => search(),
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
-            hintText: '搜索番剧',
+            hintText: '搜索影视、番剧或本地视频',
             suffixIcon: IconButton(
               onPressed: search,
               icon: const Icon(Icons.search),

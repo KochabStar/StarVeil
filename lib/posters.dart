@@ -308,6 +308,34 @@ class Poster extends StatelessWidget {
   );
 }
 
+/// 供首页 Hero 背景使用，仅复用已缓存封面，不主动发起在线图片请求。
+class PosterBackdrop extends StatelessWidget {
+  const PosterBackdrop(
+    this.variant, {
+    super.key,
+    this.cover = '',
+    this.title = '',
+  });
+  final int variant;
+  final String cover;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      PosterPlaceholder(variant: variant, portrait: false, title: title),
+      if (cover.isNotEmpty)
+        Image(
+          image: _CachedCover(cover),
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
+    ],
+  );
+}
+
 /// 首页、片库与本机搜索只能复用用户浏览 Bangumi 时已请求的封面。
 class _CachedCover extends ResizeImage {
   _CachedCover(String url) : super(NetworkImage(url), width: 420);

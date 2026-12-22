@@ -132,7 +132,7 @@ void main() {
     addTearDown(lib.dispose);
     await tester.pumpWidget(StarVeil(lib));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('新番时间表'));
+    await tester.tap(find.text('今日放送'));
     await tester.pumpAndSettle();
     for (final (day, label) in [(1, '一'), (7, '日')]) {
       await tester.tap(find.text(label));

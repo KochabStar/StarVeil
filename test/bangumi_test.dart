@@ -221,11 +221,11 @@ void main() {
       await tester.pumpWidget(StarVeil(lib));
       await tester.pumpAndSettle();
       expect(requests, isEmpty);
-      await tester.tap(find.text('新番时间表'));
+      await tester.tap(find.text('今日放送'));
       await tester.pumpAndSettle();
       expect(find.text('潮汐列车'), findsOneWidget);
       expect(find.text('仅资料'), findsOneWidget);
-      await tester.tap(find.text('排行榜'));
+      await tester.tap(find.text('热门排行'));
       await tester.pumpAndSettle();
       expect(find.text('#13'), findsOneWidget);
       await tester.tap(find.text('潮汐列车'));
@@ -258,14 +258,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('仅搜索本机记录'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '旧番');
+    await tester.enterText(find.byType(TextField).last, '旧番');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pump();
     expect(requests, 0);
     expect(find.text('用当前关键词搜索 Bangumi'), findsNothing);
-    await tester.tap(find.text('首页'));
+    await tester.tap(find.text('仅搜索本机记录'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Bangumi 搜番'));
+    await tester.enterText(find.byType(TextField).last, '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('用当前关键词搜索 Bangumi'));
     await tester.pumpAndSettle();
     for (final query in ['旧番', '潮汐']) {
       await tester.enterText(find.byType(TextField).last, query);

@@ -243,13 +243,11 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await tap(find.text('新番时间表'));
+      await tap(find.text('今日放送'));
       await tap(find.text('潮汐列车'));
       await tap(find.text('追更'));
       expect(find.text('已追更'), findsOneWidget);
       expect(lib.favorites, isEmpty);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('今日播出'), findsOneWidget);
