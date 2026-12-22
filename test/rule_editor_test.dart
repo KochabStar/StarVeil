@@ -53,6 +53,47 @@ String raw(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
 void main() {
+  testWidgets('批量规则包支持一键导入全部，取消不写入，确认后一次性安装并提示替换订阅', (tester) async {
+    final lib = Library(sqlite3.openInMemory());
+    addTearDown(lib.dispose);
+    final a = fixture('css'), b = fixture('xpath');
+    final subUrl = Uri.parse('https://example.org/css.json');
+    lib.install(a, subscription: subUrl);
+    final updatedA = {...a.data, 'version': '2.0'};
+    final rawText = jsonEncode([updatedA, b.data]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(),
+        home: Builder(
+          builder: (c) => Scaffold(
+            body: TextButton(
+              onPressed: () => previewRuleFile(c, lib, rawText),
+              child: const Text('导入'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tap(tester, '导入');
+    expect(find.text('一键导入全部'), findsOneWidget);
+    await tap(tester, '一键导入全部');
+    expect(find.text('一键导入 2 条规则？'), findsOneWidget);
+    expect(find.textContaining('新增 1 条 · 替换 1 条'), findsOneWidget);
+    expect(find.textContaining('本地替换会解除对应来源的订阅'), findsOneWidget);
+    await tap(tester, '取消');
+    expect(lib.sources.keys, [a.id]);
+    expect(lib.sources[a.id]!.data['version'], a.data['version']);
+
+    await tap(tester, '一键导入全部');
+    await tap(tester, '确认导入全部');
+    expect(lib.sources.keys, containsAll([a.id, b.id]));
+    expect(lib.sources[a.id]!.data['version'], '2.0');
+    expect(lib.subscriptions.containsKey(a.id), isFalse);
+    expect(find.textContaining('已确认 2 / 2'), findsOneWidget);
+    expect(find.text('一键导入全部'), findsNothing);
+  });
+
   testWidgets('文件导入可直接预览规则包，确认前不写入，返回编辑保留规则', (tester) async {
     final lib = Library(sqlite3.openInMemory());
     addTearDown(lib.dispose);

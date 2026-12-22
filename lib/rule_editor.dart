@@ -58,6 +58,134 @@ List<Source> readRuleText(String input) {
   return sources.values.toList();
 }
 
+/// 一次核对多条规则的域名、替换范围与订阅变更，用户确认后统一写入本机。
+Future<Set<String>> previewBatchSources(
+  BuildContext context,
+  Library lib,
+  List<({Source source, Uri? url})> items,
+) async {
+  if (items.isEmpty) return const {};
+  final snapshot = <String, Source?>{};
+  final toInstall = <({Source source, Uri? url})>[];
+  var added = 0;
+  var replaced = 0;
+  var repaired = 0;
+  var unchanged = 0;
+  var disconnectsSub = false;
+  final domains = <String>{};
+
+  for (final item in items) {
+    final s = item.source;
+    final original = lib.sources[s.id];
+    final repair = lib.incompatibleSources.containsKey(s.id);
+    final same =
+        original != null &&
+        jsonEncode(s.data) == jsonEncode(original.data) &&
+        item.url == lib.subscriptions[s.id];
+    snapshot[s.id] = original;
+    if (same) {
+      unchanged++;
+      continue;
+    }
+    toInstall.add(item);
+    domains.addAll(s.domains);
+    if (repair) {
+      repaired++;
+    } else if (original == null) {
+      added++;
+    } else {
+      replaced++;
+    }
+    if ((original != null || repair) &&
+        item.url == null &&
+        lib.subscriptions.containsKey(s.id)) {
+      disconnectsSub = true;
+    }
+  }
+
+  final sortedDomains = domains.toList()..sort();
+  final summaryParts = <String>[
+    if (added > 0) '新增 $added 条',
+    if (replaced > 0) '替换 $replaced 条',
+    if (repaired > 0) '修复 $repaired 条',
+    if (unchanged > 0) '已是当前版本 $unchanged 条',
+  ];
+
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(
+        toInstall.isEmpty ? '全部已是当前版本' : '一键导入 ${toInstall.length} 条规则？',
+      ),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(summaryParts.join(' · ')),
+              if (disconnectsSub) ...[
+                const SizedBox(height: 8),
+                const Text('本地替换会解除对应来源的订阅。'),
+              ],
+              if (toInstall.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '包含来源（${toInstall.length}）',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: context.mint,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(toInstall.map((e) => e.source.name).join('、')),
+                const SizedBox(height: 12),
+                Text(
+                  '涉及请求域名（${sortedDomains.length}）',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: context.mint,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(sortedDomains.join('\n')),
+                const SizedBox(height: 12),
+                const Text('尚未访问站点。请仅使用可信且有权访问的来源。'),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(c),
+          child: Text(toInstall.isEmpty ? '关闭' : '取消'),
+        ),
+        if (toInstall.isNotEmpty)
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('确认导入全部'),
+          ),
+      ],
+    ),
+  );
+
+  final done = <String>{
+    for (final item in items)
+      if (!toInstall.contains(item)) item.source.id,
+  };
+  if (ok == true && context.mounted) {
+    for (final item in toInstall) {
+      if (lib.sources[item.source.id] == snapshot[item.source.id]) {
+        lib.install(item.source, subscription: item.url);
+        done.add(item.source.id);
+      }
+    }
+  }
+  return done;
+}
+
 class RuleEditor extends StatefulWidget {
   const RuleEditor({
     super.key,
@@ -108,6 +236,22 @@ class _RuleEditorState extends State<RuleEditor> {
     } else {
       setState(() => installed.add(source.id));
     }
+  }
+
+  Future<void> importAllBatch() async {
+    final lib = widget.library;
+    if (lib == null || batch.isEmpty) return;
+    final remaining = batch
+        .where((s) => !installed.contains(s.id))
+        .map((s) => (source: s, url: null as Uri?))
+        .toList();
+    if (remaining.isEmpty) return;
+    final done = await previewBatchSources(context, lib, remaining);
+    if (!mounted || done.isEmpty) return;
+    setState(() => installed.addAll(done));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('已导入 ${done.length} 条规则')));
   }
 
   Future<void> loadExample(String file) async {
@@ -371,9 +515,25 @@ class _RuleEditorState extends State<RuleEditor> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (batch.isNotEmpty) ...[
-                        Text(
-                          '已确认 ${installed.length} / ${batch.length} 条，请逐条核对域名和替换范围。',
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 8,
+                          children: [
+                            Text(
+                              '已确认 ${installed.length} / ${batch.length} 条，可一键导入或逐条核对。',
+                            ),
+                            if (widget.library != null &&
+                                installed.length < batch.length)
+                              FilledButton.icon(
+                                onPressed: importAllBatch,
+                                icon: const Icon(Icons.done_all_rounded),
+                                label: const Text('一键导入全部'),
+                              ),
+                          ],
                         ),
+                        const SizedBox(height: 8),
                         for (final source in batch)
                           ListTile(
                             title: Text(source.name),

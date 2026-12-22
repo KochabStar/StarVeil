@@ -274,6 +274,7 @@ class _SourceManagerState extends State<SourceManager> {
     setState(() {
       busy = true;
       error = null;
+      batchNotice = null;
     });
     try {
       var url = https(address);
@@ -282,7 +283,7 @@ class _SourceManagerState extends State<SourceManager> {
       final doc = jsonDecode(raw);
       if (doc is List && expected == null) {
         final entries = RepositoryRule.parse(url, doc);
-        final selection = await showDialog<RepositoryRule>(
+        final selection = await showDialog<Object>(
           context: context,
           builder: (c) => AlertDialog(
             title: Text('${url.host} · ${entries.length} 条规则'),
@@ -315,12 +316,43 @@ class _SourceManagerState extends State<SourceManager> {
                 },
                 child: const Text('仅保存仓库'),
               ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, 'all'),
+                child: const Text('一键导入全部'),
+              ),
             ],
           ),
         );
         if (selection == null || !mounted) return;
         lib.rememberRepository(url);
-        url = selection.uri;
+        if (selection == 'all') {
+          final loaded = <({Source source, Uri? url})>[];
+          final seenIds = <String>{};
+          var failed = 0;
+          for (final entry in entries) {
+            try {
+              final text = await readRule(RuleRequest.get(entry.uri));
+              final source = Source.parse(text);
+              if (seenIds.add(source.id)) {
+                loaded.add((source: source, url: entry.uri));
+              }
+            } catch (_) {
+              failed++;
+            }
+          }
+          if (!mounted) return;
+          if (loaded.isEmpty) {
+            error = '未能从仓库读取任何有效规则。';
+            return;
+          }
+          final imported = await previewBatchSources(context, lib, loaded);
+          if (mounted && (imported.isNotEmpty || failed > 0)) {
+            batchNotice =
+                '仓库共 ${entries.length} 条：已导入 ${imported.length} 条${failed > 0 ? '，$failed 条读取失败' : ''}';
+          }
+          return;
+        }
+        url = (selection as RepositoryRule).uri;
         raw = await readRule(RuleRequest.get(url));
       }
       final source = Source.parse(raw);
