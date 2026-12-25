@@ -34,19 +34,34 @@ void main() {
     expect(Anime4K.output(src, fullHd, mode: UpscaleMode.artCnnHigh), fullHd);
   });
 
-  test('全部超分档位的着色器资源都能加载写入临时目录', () async {
+  test('全部超分档位的着色器资源都能加载写入临时目录且兼容 vo=libmpv', () async {
     final dir = await Directory.systemTemp.createTemp('starveil_shaders_');
     addTearDown(() => dir.delete(recursive: true));
 
     for (final mode in UpscaleMode.values) {
-      final paths = await Anime4K.prepare(mode, dir);
+      final paths = await Anime4K.prepare(mode, dir, android: false);
       expect(paths, hasLength(mode.assetShaders.length));
       for (final p in paths) {
         final f = File(p);
         expect(await f.exists(), isTrue);
         expect(await f.length(), greaterThan(500));
+        final content = await f.readAsString();
+        expect(content.contains('//!PARAM'), isFalse);
+        expect(content.contains('linearize('), isFalse);
       }
     }
+    // Android 端 CAS 使用 1:1 CAS.glsl，且不含 //!COMPUTE
+    final androidCas = await Anime4K.prepare(
+      UpscaleMode.cas,
+      dir,
+      android: true,
+    );
+    expect(androidCas, hasLength(1));
+    expect(androidCas.single.endsWith('CAS.glsl'), isTrue);
+    final androidCasContent = await File(androidCas.single).readAsString();
+    expect(androidCasContent.contains('//!COMPUTE'), isFalse);
+    expect(UpscaleMode.fsr.supportedOnAndroid, isFalse);
+    expect(UpscaleMode.artCnn.supportedOnAndroid, isFalse);
   });
 
   testWidgets('分组超分选择器展示影视与动漫预设并可正常切换', (tester) async {

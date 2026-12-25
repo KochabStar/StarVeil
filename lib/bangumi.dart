@@ -247,6 +247,9 @@ class Bangumi {
     db.execute(
       'CREATE TABLE IF NOT EXISTS bangumi_cache (key TEXT PRIMARY KEY, saved INTEGER NOT NULL, value TEXT NOT NULL)',
     );
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bangumi_cache_saved ON bangumi_cache(saved DESC)',
+    );
   }
   final Database db;
   final PublicRequest _request;
@@ -257,6 +260,12 @@ class Bangumi {
     'BANGUMI_USER_AGENT',
     defaultValue: 'app.starveil/StarVeil/0.0.1',
   );
+  static HttpClient? _sharedClient;
+
+  static HttpClient _httpClient() => _sharedClient ??= HttpClient()
+    ..userAgent = userAgent
+    ..connectionTimeout = const Duration(seconds: 6)
+    ..idleTimeout = const Duration(seconds: 15);
 
   static Future<Object?> _fetch(Uri uri, Json? body) =>
       _requestApi(body == null ? 'GET' : 'POST', uri, body, null);
@@ -272,9 +281,7 @@ class Bangumi {
         uri.userInfo.isNotEmpty) {
       throw const FormatException('Bangumi 地址无效');
     }
-    final client = HttpClient()
-      ..userAgent = userAgent
-      ..connectionTimeout = const Duration(seconds: 6);
+    final client = _httpClient();
     Future<Object?> send() async {
       final request = await client.openUrl(method, uri);
       request.followRedirects = false;
@@ -288,12 +295,18 @@ class Bangumi {
       }
       final response = await request.close();
       if (token != null) {
-        if (method != 'GET' && response.statusCode == 204) return null;
+        if (method != 'GET' &&
+            const {200, 201, 202, 204}.contains(response.statusCode)) {
+          await response.drain<void>();
+          return null;
+        }
         if (method != 'GET' || response.statusCode != 200) {
+          await response.drain<void>();
           throw BangumiRequestError(response.statusCode);
         }
       }
       if (response.statusCode != 200) {
+        await response.drain<void>();
         throw HttpException('Bangumi HTTP ${response.statusCode}');
       }
       final bytes = <int>[];
@@ -306,11 +319,7 @@ class Bangumi {
       return jsonDecode(utf8.decode(bytes));
     }
 
-    try {
-      return await send().timeout(const Duration(seconds: 14));
-    } finally {
-      client.close(force: true);
-    }
+    return send().timeout(const Duration(seconds: 14));
   }
 
   ({T data, int saved})? _cached<T>(String key, T Function(Object?) parse) {

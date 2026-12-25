@@ -47,14 +47,24 @@ class JsonPath {
   }
 }
 
-// 先按 HTML5 解析不完整的网页，再构造供 XPath 查询的节点树。
+final _validXmlName = RegExp(r'^[A-Za-z_][A-Za-z0-9_.-]*$');
+
+// 先按 HTML5 解析不完整的网页，再构造供 XPath 查询的节点树；自动跳过 Vue/HTMX 等非法 XML 属性名。
 XmlElement _xml(dom.Element node) {
+  final rawTag = node.localName ?? 'div';
+  final tag = _validXmlName.hasMatch(rawTag) ? rawTag : 'div';
+  final attrs = <XmlAttribute>[];
+  final seen = <String>{};
+  for (final a in node.attributes.entries) {
+    final key = a.key;
+    if (key is! String || !_validXmlName.hasMatch(key) || !seen.add(key)) {
+      continue;
+    }
+    attrs.add(XmlAttribute(XmlName(key), a.value));
+  }
   return XmlElement(
-    XmlName(node.localName!),
-    [
-      for (final a in node.attributes.entries)
-        if (a.key is String) XmlAttribute(XmlName(a.key.toString()), a.value),
-    ],
+    XmlName(tag),
+    attrs,
     [
       for (final child in node.nodes)
         if (child is dom.Element)

@@ -28,6 +28,18 @@ const T* Arg(const EncodableMap& args, const char* key) {
   return it == args.end() ? nullptr : std::get_if<T>(&it->second);
 }
 
+std::wstring Utf8ToWide(const std::string& input) {
+  if (input.empty()) return {};
+  const int size = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
+      static_cast<int>(input.size()), nullptr, 0);
+  if (size <= 0) return {};
+  std::wstring out(static_cast<size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
+                      static_cast<int>(input.size()), out.data(), size);
+  return out;
+}
+
 bool Bounds(const EncodableMap& args, RECT* rect) {
   auto x = Arg<int32_t>(args, "x"), y = Arg<int32_t>(args, "y");
   auto w = Arg<int32_t>(args, "width"), h = Arg<int32_t>(args, "height");
@@ -662,7 +674,7 @@ class SitePlayerHost {
               url->find('\0') != std::string::npos ||
               (method == "open" && !Bounds(*args, &site->bounds)))
             return reply->Error("invalid");
-          site->url.assign(url->begin(), url->end());
+          site->url = Utf8ToWide(*url);
           if (Origin(site->url).empty()) return reply->Error("invalid");
           site->id = *id;
           site->resolving = method == "resolve";

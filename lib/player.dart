@@ -73,6 +73,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late UpscaleMode preferredMode = lib.upscale;
   UpscaleMode loadedMode = UpscaleMode.off;
   Size? outputSize;
+  Size? lastSourceSize;
   Timer? resizeTimer;
   bool triedPreload = false,
       applyingShader = false,
@@ -100,8 +101,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   int autoCountdown = 0;
   Episode? autoNextEpisode;
   double brightness = 1.0;
+  bool brightnessAdjusted = false;
   bool verticalBrightness = false;
   bool capturingScreenshot = false;
+  bool _androidImmersive = false;
+  Timer? _stallTimer;
+  static const _systemChannel = MethodChannel('app.starveil/system');
   String? activeMediaTarget;
   Map<String, String> activeMediaHeaders = const {};
   ({IconData icon, String label, double value})? adjustHud;
@@ -165,8 +170,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void adjustBrightness(double delta) {
     if (!ready) return;
-    brightness = (brightness + delta).clamp(0.2, 1.0);
-    final pct = ((brightness - 0.2) / 0.8 * 100).round().clamp(0, 100);
+    brightnessAdjusted = true;
+    brightness = (brightness + delta).clamp(0.1, 1.0);
+    if (Platform.isAndroid) {
+      unawaited(
+        _systemChannel
+            .invokeMethod<void>('setScreenBrightness', {'value': brightness})
+            .catchError((_) {}),
+      );
+    }
+    final pct = ((brightness - 0.1) / 0.9 * 100).round().clamp(0, 100);
     showAdjustHud(
       pct < 35
           ? Icons.brightness_low_rounded
@@ -175,6 +188,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : Icons.brightness_high_rounded,
       '亮度 $pct%',
       pct / 100,
+    );
+  }
+
+  void _syncAndroidImmersive(bool immersive) {
+    if (!Platform.isAndroid || _androidImmersive == immersive) return;
+    _androidImmersive = immersive;
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      ),
     );
   }
 
@@ -418,9 +441,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void sizeOutput(Size viewport) {
     if (!Platform.isWindows || !ready || controller == null) return;
+    final currentSource = sourceSize;
+    if (currentSource != lastSourceSize) {
+      lastSourceSize = currentSource;
+      outputSize = null;
+    }
     final target = loadedMode == UpscaleMode.off
         ? null
-        : Anime4K.output(sourceSize, viewport, mode: loadedMode);
+        : Anime4K.output(currentSource, viewport, mode: loadedMode);
     if (target == outputSize) return;
     outputSize = target;
     final token = session;
@@ -521,6 +549,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     activeMediaTarget = null;
     activeMediaHeaders = const {};
     cancelAutoNext();
+    _stallTimer?.cancel();
+    _stallTimer = null;
     timeout?.cancel();
     for (final sub in subscriptions) {
       sub.cancel();
@@ -685,7 +715,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     loadedMode = UpscaleMode.off;
     applyingShader = false;
     skipCredits = true;
-    final p = reuse ? warmed.player : Player();
+    final p = reuse
+        ? warmed.player
+        : Player(configuration: const PlayerConfiguration(libass: true));
     player = p;
     final video = reuse
         ? warmed.video
@@ -700,6 +732,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     subscriptions.add(
       p.stream.position.listen((pos) {
         if (token != session || !ready || done || pos <= Duration.zero) return;
+        _stallTimer?.cancel();
         position = pos;
         total = p.state.duration;
         _notifyPlayback();
@@ -725,6 +758,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       p.stream.buffering.listen((buffering) {
         if (mounted && ready && session == token) {
           _bufferingNotifier.value = buffering;
+          _stallTimer?.cancel();
+          if (buffering && p.state.playing && !done) {
+            _stallTimer = Timer(const Duration(seconds: 25), () {
+              if (mounted &&
+                  session == token &&
+                  ready &&
+                  _bufferingNotifier.value &&
+                  p.state.playing &&
+                  !done) {
+                notice('当前线路缓冲较慢，可切换其他线路重试');
+              }
+            });
+          }
         }
       }),
     );
@@ -765,6 +811,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           play: false,
         );
       } else {
+        activeMediaTarget = warmed.mediaUrl;
         timeout = Timer(const Duration(seconds: 20), () => failure(token));
       }
       if (!mounted || session != token) return;
@@ -775,16 +822,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       if (!mounted || session != token) return;
       total = p.state.duration;
-      if (from >= total && from > Duration.zero) {
-        failure(token);
-        return;
-      }
-      final target = trial ? from : options.opening(from, total);
+      final safeFrom = from >= total && from > Duration.zero
+          ? Duration.zero
+          : from;
+      final target = trial ? safeFrom : options.opening(safeFrom, total);
       if (target > Duration.zero) {
         await p.seek(target);
         position = target;
       }
-      if (!trial && from > Duration.zero && options.atCredits(from, total)) {
+      if (!trial &&
+          safeFrom > Duration.zero &&
+          options.atCredits(safeFrom, total)) {
         skipCredits = false;
       }
       if (!mounted || session != token) return;
@@ -808,7 +856,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (attempted.length > 1) {
         notice('已切换到 ${b.routeName} · ${clock(target)}');
       }
-      if (target > from) notice('已跳过片头 · ${clock(target)}');
+      if (target > safeFrom) notice('已跳过片头 · ${clock(target)}');
       if (b.data['localSubtitle'] case final String path) {
         try {
           await p.setSubtitleTrack(
@@ -816,6 +864,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           );
         } catch (_) {
           if (mounted && token == session) notice('离线字幕不可用');
+        }
+      } else if (b.data['subtitleUrl'] case final String subUrl
+          when subUrl.isNotEmpty) {
+        try {
+          await p.setSubtitleTrack(SubtitleTrack.uri(subUrl, title: '规则外挂字幕'));
+        } catch (_) {
+          // 外挂字幕不可用时不中断主视频播放
         }
       }
     } on FormatException catch (e) {
@@ -844,8 +899,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    foreground = state == AppLifecycleState.resumed;
-    if (!foreground) {
+    // 仅在真正进入后台时暂停，避免 Windows 窗口置顶失焦或 Android 下拉通知栏误停播放。
+    final backgrounded =
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    foreground = !backgrounded;
+    if (backgrounded) {
       if (resolving != null) {
         release();
         setState(() {
@@ -857,7 +917,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       discardPrepared();
       triedPreload = false;
       save();
-      player?.pause();
+      if (!alwaysOnTop || !Platform.isWindows) {
+        player?.pause();
+      }
     }
   }
 
@@ -873,6 +935,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _playbackNotifier.dispose();
     _bufferingNotifier.dispose();
     _hoverProgress.dispose();
+    _stallTimer?.cancel();
+    if (Platform.isAndroid && brightnessAdjusted) {
+      unawaited(
+        _systemChannel
+            .invokeMethod<void>('setScreenBrightness', {'value': -1.0})
+            .catchError((_) {}),
+      );
+    }
+    if (Platform.isAndroid && _androidImmersive) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
     if (alwaysOnTop) unawaited(setWindowAlwaysOnTop(false));
     if (full) unawaited(defaultExitNativeFullscreen());
     WidgetsBinding.instance.removeObserver(this);
@@ -983,7 +1056,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         context: context,
         builder: (c) => AlertDialog(
           title: const Text('确认是同一版本？'),
-          content: Text('${file.name}\\n确认后从 ${clock(position)} 继续播放。'),
+          content: Text('${file.name}\n确认后从 ${clock(position)} 继续播放。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(c),
@@ -1022,8 +1095,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
+  String _trackLabel(String kind, String id, String? title, String? language) {
+    if (id == 'no') return '关闭$kind';
+    if (id == 'auto') return '自动选择$kind';
+    final parts = [
+      if (title != null && title.trim().isNotEmpty) title.trim(),
+      if (language != null && language.trim().isNotEmpty) language.trim(),
+    ];
+    return parts.isEmpty ? '$kind $id' : parts.join(' · ');
+  }
+
   Future<void> tracks() async {
     final p = player!;
+    final currentAudio = p.state.track.audio.id;
+    final currentSubtitle = p.state.track.subtitle.id;
     await showDialog<void>(
       context: context,
       builder: (c) => SimpleDialog(
@@ -1032,7 +1117,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           for (final t in p.state.tracks.audio)
             ListTile(
               leading: const Icon(Icons.audiotrack),
-              title: Text(t.title ?? t.language ?? '音轨 ${t.id}'),
+              title: Text(_trackLabel('音轨', t.id, t.title, t.language)),
+              trailing: t.id == currentAudio
+                  ? Icon(Icons.check_rounded, color: _accent)
+                  : null,
               onTap: () {
                 Navigator.pop(c);
                 p.setAudioTrack(t);
@@ -1041,7 +1129,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           for (final t in p.state.tracks.subtitle)
             ListTile(
               leading: const Icon(Icons.subtitles_outlined),
-              title: Text(t.title ?? t.language ?? '字幕 ${t.id}'),
+              title: Text(_trackLabel('字幕', t.id, t.title, t.language)),
+              trailing: t.id == currentSubtitle
+                  ? Icon(Icons.check_rounded, color: _accent)
+                  : null,
               onTap: () {
                 Navigator.pop(c);
                 p.setSubtitleTrack(t);
@@ -1439,7 +1530,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           showWindowButtons ? 2 : 8,
           14,
         ),
-        child: Row(
+        child: SafeArea(
+          top: Platform.isAndroid && fillsWindow,
+          bottom: false,
+          left: Platform.isAndroid && fillsWindow,
+          right: Platform.isAndroid && fillsWindow,
+          child: Row(
           children: [
             IconButton(
               color: Colors.white,
@@ -1568,6 +1664,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             if (showWindowButtons)
               const WindowControlButtons(foregroundColor: Colors.white),
           ],
+        ),
         ),
       ),
     );
@@ -1736,7 +1833,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           10,
           fillsWindow ? 8 : 4,
         ),
-        child: Column(
+        child: SafeArea(
+          top: false,
+          bottom: Platform.isAndroid && fillsWindow,
+          left: Platform.isAndroid && fillsWindow,
+          right: Platform.isAndroid && fillsWindow,
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2081,6 +2183,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -2116,7 +2219,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   fit: videoFit,
                   controls: NoVideoControls,
                 ),
-              if (brightness < 0.999)
+              if (!Platform.isAndroid && brightness < 0.999)
                 IgnorePointer(
                   child: ColoredBox(
                     color: Colors.black.withValues(
@@ -3147,6 +3250,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             body: LayoutBuilder(
               builder: (context, box) {
                 final fillsWindow = full || box.maxWidth > box.maxHeight;
+                if (Platform.isAndroid) {
+                  _syncAndroidImmersive(fillsWindow);
+                }
                 if (fillsWindow) {
                   final panelWidth = min(
                     box.maxWidth * 0.9,

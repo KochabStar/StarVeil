@@ -8,6 +8,7 @@ import 'playback_options.dart';
 import 'rule_debug.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'backup.dart';
@@ -102,6 +103,7 @@ class Library extends ChangeNotifier {
     subscriptions.clear();
     repositories.clear();
     _loadRecords(restored: true);
+    _invalidateHistoryIndex();
     remote.removeWhere((_, b) => !hasValidSeriesLink(b));
     _refreshSchedule();
     notifyListeners();
@@ -208,21 +210,27 @@ class Library extends ChangeNotifier {
   String customPlaceholderPath = '';
   static const tabLabels = ['首页', '搜索', '片库', '我的'];
   final dark = ValueNotifier(true);
+  final appearance = ValueNotifier<int>(0);
+
+  void _notifyAppearance() => appearance.value++;
 
   void setDark(bool enabled) {
     _write('device', 'dark', enabled);
     dark.value = enabled;
+    _notifyAppearance();
   }
 
   void setOledDark(bool enabled) {
     _write('device', 'oledDark', enabled);
     oledDark = enabled;
+    _notifyAppearance();
     notifyListeners();
   }
 
   void setThemeAccent(ThemeAccent accent) {
     _write('device', 'themeAccent', accent.name);
     themeAccent = accent;
+    _notifyAppearance();
     notifyListeners();
   }
 
@@ -250,18 +258,21 @@ class Library extends ChangeNotifier {
   void setShowWindowControls(bool show) {
     _write('device', 'showWindowControls', show);
     showWindowControls = show;
+    _notifyAppearance();
     notifyListeners();
   }
 
   void setPlaceholderStyle(PosterPlaceholderStyle style) {
     _write('device', 'placeholderStyle', style.name);
     placeholderStyle = style;
+    _notifyAppearance();
     notifyListeners();
   }
 
   void setCustomPlaceholderPath(String path) {
     _write('device', 'customPlaceholderPath', path);
     customPlaceholderPath = path;
+    _notifyAppearance();
     notifyListeners();
   }
 
@@ -471,6 +482,14 @@ class Library extends ChangeNotifier {
     if (value) {
       disconnectBangumi();
     } else {
+      // 退出无痕模式时清理内存中的临时搜索/检测缓存与图片缓存。
+      remote.removeWhere((_, b) => !hasValidSeriesLink(b));
+      checks.clear();
+      try {
+        PaintingBinding.instance.imageCache.clear();
+      } catch (_) {
+        // 纯 Dart 单元测试未初始化 Flutter Binding 时忽略。
+      }
       notifyListeners();
     }
   }
@@ -600,16 +619,18 @@ class Library extends ChangeNotifier {
   WatchStatus statusOf(String work) {
     final explicit = statuses[work];
     if (explicit != null) return explicit;
-    if (follows.containsKey(work) || resume(work) != null) {
+    _ensureHistoryIndex();
+    if (follows.containsKey(work) || _resumeByWork!.containsKey(work)) {
       return WatchStatus.watching;
     }
-    if (history.values.any((w) => w.line.work == work && w.done)) {
+    if (_doneWorks!.contains(work)) {
       return WatchStatus.watched;
     }
     return WatchStatus.wish;
   }
 
   void setWatchStatus(Binding work, WatchStatus status) {
+    if (private) return;
     if (!favorites.containsKey(work.work)) {
       _write('favorite', work.work, work.snapshot);
       favorites[work.work] = work;
@@ -797,13 +818,27 @@ class Library extends ChangeNotifier {
     return result;
   }
 
-  void cacheResults(List<Binding> results) {
+  static const maxRemoteEntries = 4000;
+
+  void cacheResults(List<Binding> results, {bool notify = true}) {
     if (results.isEmpty) return;
     for (final b in results) {
+      remote.remove(b.key);
       remote[b.key] = b;
     }
+    if (remote.length > maxRemoteEntries) {
+      final excess = remote.length - maxRemoteEntries;
+      final evict = <String>[];
+      for (final entry in remote.entries) {
+        if (evict.length >= excess) break;
+        if (!hasValidSeriesLink(entry.value)) evict.add(entry.key);
+      }
+      for (final key in evict) {
+        remote.remove(key);
+      }
+    }
     if (!private) _observeEpisodes(results);
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   // 只有一次完整、有效的查询才能替换这一来源的分集，失败时保留旧结果。
@@ -831,6 +866,7 @@ class Library extends ChangeNotifier {
     _write('watch', watch.item, watch.json);
     history.remove(watch.item);
     history[watch.item] = watch;
+    _invalidateHistoryIndex();
     if (remember) {
       final group = watch.line.group;
       _write('preference', group, watch.line.source);
@@ -843,6 +879,7 @@ class Library extends ChangeNotifier {
     if (!history.containsKey(item)) return;
     _write('watch', item, null);
     history.remove(item);
+    _invalidateHistoryIndex();
     notifyListeners();
   }
 
@@ -850,6 +887,7 @@ class Library extends ChangeNotifier {
     if (history.isEmpty) return;
     db.execute('DELETE FROM library WHERE category=?', ['watch']);
     history.clear();
+    _invalidateHistoryIndex();
     notifyListeners();
   }
 
@@ -1062,10 +1100,56 @@ class Library extends ChangeNotifier {
     }
   }
 
-  List<Watch> get recent => history.values.toList().reversed.toList();
-  Watch? resume([String? work]) => recent
-      .where((r) => !r.done && (work == null || r.line.work == work))
-      .firstOrNull;
+  List<Watch>? _recentCache;
+  Watch? _latestResume;
+  Map<String, Watch>? _resumeByWork;
+  Set<String>? _doneWorks;
+  int _historyIndexVersion = -1;
+  int _historyMutationCounter = 0;
+
+  void _invalidateHistoryIndex() {
+    _historyMutationCounter++;
+    _recentCache = null;
+    _latestResume = null;
+    _resumeByWork = null;
+    _doneWorks = null;
+  }
+
+  void _ensureHistoryIndex() {
+    if (_historyIndexVersion == _historyMutationCounter &&
+        _recentCache != null &&
+        _resumeByWork != null &&
+        _doneWorks != null) {
+      return;
+    }
+    final list = history.values.toList().reversed.toList(growable: false);
+    final byWork = <String, Watch>{};
+    final doneSet = <String>{};
+    Watch? firstUnfinished;
+    for (final w in list) {
+      if (w.done) {
+        doneSet.add(w.line.work);
+      } else {
+        firstUnfinished ??= w;
+        byWork.putIfAbsent(w.line.work, () => w);
+      }
+    }
+    _recentCache = list;
+    _latestResume = firstUnfinished;
+    _resumeByWork = byWork;
+    _doneWorks = doneSet;
+    _historyIndexVersion = _historyMutationCounter;
+  }
+
+  List<Watch> get recent {
+    _ensureHistoryIndex();
+    return _recentCache!;
+  }
+
+  Watch? resume([String? work]) {
+    _ensureHistoryIndex();
+    return work == null ? _latestResume : _resumeByWork![work];
+  }
   Iterable<Binding> get active sync* {
     yield* downloads.copies;
     for (final s in sources.values) {
@@ -1119,6 +1203,7 @@ class Library extends ChangeNotifier {
     _account = null;
     _scheduleTimer?.cancel();
     dark.dispose();
+    appearance.dispose();
     downloads.dispose();
     bangumi.close();
     db.close();

@@ -65,7 +65,9 @@ class DownloadPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: windowBar(title: const Text('离线下载')),
-    body: ListenableBuilder(
+    body: SafeArea(
+      top: false,
+      child: ListenableBuilder(
       listenable: queue,
       builder: (context, _) {
         if (queue.tasks.isEmpty) {
@@ -192,6 +194,7 @@ class DownloadPage extends StatelessWidget {
           ],
         );
       },
+    ),
     ),
   );
 }

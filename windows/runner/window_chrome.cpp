@@ -4,10 +4,24 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
+#include <shellapi.h>
 #include <windowsx.h>
+#include <string>
 
 namespace {
 using flutter::EncodableValue;
+
+std::wstring Utf8ToWide(const std::string& input) {
+  if (input.empty()) return L"";
+  const int size = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
+      static_cast<int>(input.size()), nullptr, 0);
+  if (size <= 0) return L"";
+  std::wstring out(static_cast<size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
+                      static_cast<int>(input.size()), out.data(), size);
+  return out;
+}
 
 bool Windowed(HWND window) {
   return (GetWindowLongPtr(window, GWL_STYLE) & WS_THICKFRAME) != 0;
@@ -66,6 +80,20 @@ class WindowChrome {
         SetWindowPos(window, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return reply->Success();
+      }
+      if (method == "openExternalTarget") {
+        const auto* target = std::get_if<std::string>(call.arguments());
+        if (target == nullptr || target->empty()) {
+          return reply->Success(EncodableValue(false));
+        }
+        const auto wide = Utf8ToWide(*target);
+        if (wide.empty()) {
+          return reply->Success(EncodableValue(false));
+        }
+        const auto res = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr,
+                          SW_SHOWNORMAL));
+        return reply->Success(EncodableValue(res > 32));
       }
 #ifdef _DEBUG
       if (method == "frameGeometry") {

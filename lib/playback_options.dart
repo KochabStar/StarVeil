@@ -214,7 +214,7 @@ Future<void> configurePlayerCache(
 
 class PreparedVideo {
   PreparedVideo(this.binding, {required this.hardwareDecode})
-    : player = Player();
+    : player = Player(configuration: const PlayerConfiguration(libass: true));
   final bool hardwareDecode;
   final Binding binding;
   final Player player;
@@ -222,10 +222,12 @@ class PreparedVideo {
     player,
     hardwareDecode: hardwareDecode,
   );
+  String? mediaUrl;
   bool loaded = false, disposed = false;
   Future<void> prepare(Future<String> Function(Binding) address) async {
     final url = await address(binding);
     if (disposed) return;
+    mediaUrl = url;
     video;
     await configurePlayerCache(
       player,

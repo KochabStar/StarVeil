@@ -108,10 +108,8 @@ class _CustomImageCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (path.isEmpty) return fallback;
-    final file = File(path);
-    if (!file.existsSync()) return fallback;
     return Image.file(
-      file,
+      File(path),
       fit: BoxFit.cover,
       cacheWidth: 420,
       excludeFromSemantics: true,
@@ -133,8 +131,8 @@ class _SkeletonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final base = dark ? const Color(0xff1e241d) : const Color(0xffe7ede2);
-    final highlight = dark ? const Color(0xff2a3328) : const Color(0xfff3f7ef);
+    final base = context.palette.surfaceContainerHigh;
+    final highlight = context.palette.surfaceContainerHighest;
     final bar = dark
         ? Colors.white.withValues(alpha: .07)
         : Colors.black.withValues(alpha: .06);

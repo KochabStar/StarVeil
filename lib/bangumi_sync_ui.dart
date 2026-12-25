@@ -194,7 +194,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: windowBar(title: const Text('Bangumi 账号与同步')),
-    body: Center(
+    body: SafeArea(
+      top: false,
+      child: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 680),
         child: ListenableBuilder(
@@ -248,6 +250,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
           ),
         ),
       ),
+    ),
     ),
   );
 }

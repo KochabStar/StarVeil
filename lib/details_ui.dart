@@ -55,30 +55,33 @@ class DetailsHero extends StatelessWidget {
         return Stack(
           children: [
             Positioned.fill(
-              child: ClipRect(
-                child: ImageFiltered(
-                  imageFilter: ui.ImageFilter.blur(
-                    sigmaX: cover.isNotEmpty ? 28 : 18,
-                    sigmaY: cover.isNotEmpty ? 28 : 18,
-                  ),
-                  child: Transform.scale(
-                    scale: 1.12,
-                    child: cover.isNotEmpty
-                        ? Image.network(
-                            cover,
-                            fit: BoxFit.cover,
-                            filterQuality: FilterQuality.low,
-                            errorBuilder: (_, _, _) => PosterPlaceholder(
+              child: RepaintBoundary(
+                child: ClipRect(
+                  child: ImageFiltered(
+                    imageFilter: ui.ImageFilter.blur(
+                      sigmaX: cover.isNotEmpty ? 28 : 18,
+                      sigmaY: cover.isNotEmpty ? 28 : 18,
+                    ),
+                    child: Transform.scale(
+                      scale: 1.12,
+                      child: cover.isNotEmpty
+                          ? Image.network(
+                              cover,
+                              fit: BoxFit.cover,
+                              cacheWidth: 180,
+                              filterQuality: FilterQuality.low,
+                              errorBuilder: (_, _, _) => PosterPlaceholder(
+                                variant: seed,
+                                portrait: false,
+                                title: title,
+                              ),
+                            )
+                          : PosterPlaceholder(
                               variant: seed,
                               portrait: false,
                               title: title,
                             ),
-                          )
-                        : PosterPlaceholder(
-                            variant: seed,
-                            portrait: false,
-                            title: title,
-                          ),
+                    ),
                   ),
                 ),
               ),
@@ -816,6 +819,7 @@ class SubjectCharactersView extends StatelessWidget {
                                 ? Image.network(
                                     c.image,
                                     fit: BoxFit.cover,
+                                    cacheWidth: 128,
                                     errorBuilder: (_, _, _) =>
                                         PosterPlaceholder(
                                           variant: c.id,
@@ -1144,6 +1148,7 @@ class _BgmAvatar extends StatelessWidget {
             ? Image.network(
                 url,
                 fit: BoxFit.cover,
+                cacheWidth: 96,
                 errorBuilder: (_, _, _) => CircleAvatar(
                   radius: radius,
                   backgroundColor: context.palette.primaryContainer,

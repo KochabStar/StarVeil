@@ -3,19 +3,51 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 const _systemChannel = MethodChannel('app.starveil/system');
+const _windowChannel = MethodChannel('app.starveil/window');
+
+const _blockedLocalExtensions = <String>{
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.com',
+  '.ps1',
+  '.vbs',
+  '.js',
+  '.jse',
+  '.msi',
+  '.scr',
+  '.lnk',
+  '.pif',
+  '.hta',
+};
+
+String _sanitizeHeaderValue(String? raw) {
+  if (raw == null || raw.isEmpty) return '';
+  return raw.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
+}
+
+bool _isBlockedLocalFile(String path) {
+  final lower = path.toLowerCase();
+  final dot = lower.lastIndexOf('.');
+  if (dot < 0) return false;
+  return _blockedLocalExtensions.contains(lower.substring(dot));
+}
 
 bool isSafeExternalTarget(String target) {
   final trimmed = target.trim();
   if (trimmed.isEmpty) return false;
-  if (trimmed.contains('\r') || trimmed.contains('\n')) return false;
+  if (trimmed.contains('\r') || trimmed.contains('\n') || trimmed.contains('\x00')) {
+    return false;
+  }
   final uri = Uri.tryParse(trimmed);
   if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
     return uri.host.isNotEmpty && uri.userInfo.isEmpty;
   }
   if (uri != null && uri.scheme == 'file') {
-    return File.fromUri(uri).existsSync();
+    final path = File.fromUri(uri).path;
+    return !_isBlockedLocalFile(path) && File(path).existsSync();
   }
-  return File(trimmed).existsSync();
+  return !_isBlockedLocalFile(trimmed) && File(trimmed).existsSync();
 }
 
 Future<bool> openInExternalPlayer(
@@ -30,13 +62,15 @@ Future<bool> openInExternalPlayer(
       ? File.fromUri(uri).path
       : target;
   final isHttp = uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+  final referer = _sanitizeHeaderValue(headers['Referer']);
+  final userAgent = _sanitizeHeaderValue(headers['User-Agent']);
 
   if (Platform.isAndroid) {
     try {
       final ok = await _systemChannel.invokeMethod<bool>('openExternalPlayer', {
         'url': isHttp ? target : localPath,
-        'referer': ?headers['Referer'],
-        'userAgent': ?headers['User-Agent'],
+        if (referer.isNotEmpty) 'referer': referer,
+        if (userAgent.isNotEmpty) 'userAgent': userAgent,
       });
       return ok == true;
     } on MissingPluginException {
@@ -52,12 +86,9 @@ Future<bool> openInExternalPlayer(
       final lower = exe.toLowerCase();
       final args = <String>[];
       if (lower.endsWith('mpv.exe') || lower.endsWith('mpvnet.exe')) {
-        if (headers['Referer'] case final r? when r.isNotEmpty) {
-          args.add('--referrer=$r');
-        }
-        if (headers['User-Agent'] case final ua? when ua.isNotEmpty) {
-          args.add('--user-agent=$ua');
-        }
+        if (referer.isNotEmpty) args.add('--referrer=$referer');
+        if (userAgent.isNotEmpty) args.add('--user-agent=$userAgent');
+        args.add('--');
       }
       args.add(isHttp ? target : localPath);
       try {
@@ -68,15 +99,15 @@ Future<bool> openInExternalPlayer(
       }
     }
     final launchTarget = isHttp ? target : localPath;
-    if (RegExp(r'["&|^<>%]').hasMatch(launchTarget)) return false;
     try {
-      await Process.start(
-        'cmd',
-        ['/c', 'start', '', launchTarget],
-        mode: ProcessStartMode.detached,
+      final ok = await _windowChannel.invokeMethod<bool>(
+        'openExternalTarget',
+        launchTarget,
       );
-      return true;
-    } catch (_) {
+      return ok == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
       return false;
     }
   }

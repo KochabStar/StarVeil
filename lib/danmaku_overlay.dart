@@ -83,8 +83,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   });
   int last = 0, anchor = 0, capacity = 0;
   CommentSchedule? schedule;
-  // 每帧只移动已排版的文字，离开画面的弹幕立即释放。
-  final painters = <TimedComment, TextPainter>{};
+  // 每帧只移动已排版的文字（缓存布局宽度避免每帧重复 layout），离开画面的弹幕立即释放。
+  final painters = <TimedComment, ({TextPainter painter, double maxWidth})>{};
   @override
   void initState() {
     super.initState();
@@ -98,8 +98,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       schedule = null;
     }
     if (old.style.opacity != widget.style.opacity) {
-      for (final painter in painters.values) {
-        painter.dispose();
+      for (final entry in painters.values) {
+        entry.painter.dispose();
       }
       painters.clear();
     }
@@ -119,8 +119,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
   @override
   void dispose() {
-    for (final painter in painters.values) {
-      painter.dispose();
+    for (final entry in painters.values) {
+      entry.painter.dispose();
     }
     ticker.dispose();
     frame.dispose();
@@ -157,23 +157,25 @@ class _FramePainter extends CustomPainter {
   final CommentSchedule schedule;
   final ValueNotifier<int> frame;
   final double opacity;
-  final Map<TimedComment, TextPainter> painters;
+  final Map<TimedComment, ({TextPainter painter, double maxWidth})> painters;
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     final active = schedule.at(frame.value).toList();
-    painters.removeWhere((comment, painter) {
-      if (active.any((e) => e.comment == comment)) return false;
-      painter.dispose();
+    final activeSet = {for (final e in active) e.comment};
+    painters.removeWhere((comment, cached) {
+      if (activeSet.contains(comment)) return false;
+      cached.painter.dispose();
       return true;
     });
     for (final entry in active) {
       final c = entry.comment;
       final scroll = c.mode == CommentMode.scroll;
-      final painter = painters.putIfAbsent(
-        c,
-        () => TextPainter(
+      final desiredMaxWidth = scroll ? double.infinity : size.width;
+      var cached = painters[c];
+      if (cached == null) {
+        final tp = TextPainter(
           text: TextSpan(
             text: c.text,
             style: TextStyle(
@@ -193,9 +195,15 @@ class _FramePainter extends CustomPainter {
           textDirection: TextDirection.ltr,
           maxLines: 1,
           ellipsis: scroll ? null : '…',
-        ),
-      );
-      painter.layout(maxWidth: scroll ? double.infinity : size.width);
+        )..layout(maxWidth: desiredMaxWidth);
+        cached = (painter: tp, maxWidth: desiredMaxWidth);
+        painters[c] = cached;
+      } else if (cached.maxWidth != desiredMaxWidth) {
+        cached.painter.layout(maxWidth: desiredMaxWidth);
+        cached = (painter: cached.painter, maxWidth: desiredMaxWidth);
+        painters[c] = cached;
+      }
+      final painter = cached.painter;
       final x = scroll
           ? size.width -
                 entry.progress(frame.value) * (size.width + painter.width)

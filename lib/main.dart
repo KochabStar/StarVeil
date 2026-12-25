@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' show min;
 
 import 'download_ui.dart';
 
@@ -27,6 +28,7 @@ import 'placeholder_card.dart';
 import 'player.dart';
 import 'posters.dart';
 import 'rule_editor.dart';
+import 'series_title.dart';
 import 'shelf_ui.dart';
 import 'theme.dart';
 import 'subscriptions.dart';
@@ -64,6 +66,11 @@ Future<Library> openLibrary(Directory dir) async {
   await dir.create(recursive: true);
   final db = sqlite3.open('${dir.path}/starveil.db');
   try {
+    // 开启 WAL 与常规同步，降低播放自动保存和下载写入对 UI 线程的阻塞。
+    db.execute('PRAGMA journal_mode = WAL');
+    db.execute('PRAGMA synchronous = NORMAL');
+    db.execute('PRAGMA busy_timeout = 5000');
+    db.execute('PRAGMA temp_store = MEMORY');
     // SQLite 可能以只读方式打开现有文件，启动时先验证写事务可用。
     db.execute('BEGIN IMMEDIATE');
     db.execute('ROLLBACK');
@@ -106,7 +113,7 @@ class _LibraryStartupState extends State<LibraryStartup> {
       if (result.hasData) return StarVeil(result.requireData);
       return MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: appTheme(),
+        theme: appTheme(dark: true),
         home: Scaffold(
           appBar: Platform.isWindows
               ? windowBar(title: const SizedBox.shrink())
@@ -147,34 +154,60 @@ class _LibraryStartupState extends State<LibraryStartup> {
   );
 }
 
-class StarVeil extends StatelessWidget {
+class StarVeil extends StatefulWidget {
   const StarVeil(this.library, {super.key});
   final Library library;
+
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([library.dark, library]),
-    builder: (context, _) => MaterialApp(
-      title: 'StarVeil',
-      debugShowCheckedModeBanner: false,
-      theme: appTheme(
-        dark: library.dark.value,
-        accent: library.themeAccent,
-        oled: library.oledDark,
-      ),
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      builder: (context, child) => WindowControlsScope(
-        showAll: library.showWindowControls,
-        child: PosterPlaceholderScope(
-          style: library.placeholderStyle,
-          customImagePath: library.customPlaceholderPath,
-          child: child ?? const SizedBox.shrink(),
+  State<StarVeil> createState() => _StarVeilState();
+}
+
+class _StarVeilState extends State<StarVeil> {
+  bool? _lastDark;
+  ThemeAccent? _lastAccent;
+  bool? _lastOled;
+  ThemeData? _cachedTheme;
+
+  ThemeData _themeFor(Library library) {
+    final dark = library.dark.value;
+    final accent = library.themeAccent;
+    final oled = library.oledDark;
+    if (_cachedTheme == null ||
+        _lastDark != dark ||
+        _lastAccent != accent ||
+        _lastOled != oled) {
+      _lastDark = dark;
+      _lastAccent = accent;
+      _lastOled = oled;
+      _cachedTheme = appTheme(dark: dark, accent: accent, oled: oled);
+    }
+    return _cachedTheme!;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final library = widget.library;
+    return ListenableBuilder(
+      listenable: Listenable.merge([library.dark, library.appearance]),
+      builder: (context, _) => MaterialApp(
+        title: 'StarVeil',
+        debugShowCheckedModeBanner: false,
+        theme: _themeFor(library),
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        builder: (context, child) => WindowControlsScope(
+          showAll: library.showWindowControls,
+          child: PosterPlaceholderScope(
+            style: library.placeholderStyle,
+            customImagePath: library.customPlaceholderPath,
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
+        home: Home(library),
       ),
-      home: Home(library),
-    ),
-  );
+    );
+  }
 }
 
 void message(BuildContext context, String text, {VoidCallback? undo}) {
@@ -559,8 +592,13 @@ class _HomeState extends State<Home> {
           const SizedBox(width: 6),
         ],
       );
-      return Scaffold(
-        backgroundColor: wide ? context.palette.surfaceContainer : null,
+      return PopScope<void>(
+        canPop: tab == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && tab != 0) select(0);
+        },
+        child: Scaffold(
+          backgroundColor: wide ? context.palette.surfaceContainer : null,
         floatingActionButton: tab == 0 && showTopButton
             ? FloatingActionButton.small(
                 heroTag: 'home-scroll-top',
@@ -676,6 +714,7 @@ class _HomeState extends State<Home> {
               ),
             ],
           ),
+        ),
         ),
       );
     },
@@ -1155,6 +1194,7 @@ class _SearchPageState extends State<SearchPage> {
   final input = TextEditingController();
   String query = '';
   bool local = false;
+  bool failuresExpanded = false;
   int generation = 0;
   final waiting = <String>{}, failed = <String>{}, found = <String>{};
   final access = <String, RuleAccessException>{};
@@ -1163,6 +1203,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    local = widget.lib.private;
     if (widget.pendingQuery.isNotEmpty) {
       input.text = widget.pendingQuery;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1196,22 +1237,42 @@ class _SearchPageState extends State<SearchPage> {
     failed.clear();
     access.clear();
     found.clear();
+    failuresExpanded = false;
     if (!local && query.isNotEmpty) {
-      for (final s in widget.lib.searchable) {
-        count++;
-        fetch(s, generation);
+      final queue = widget.lib.searchable.toList();
+      count = queue.length;
+      for (final s in queue) {
+        waiting.add(s.id);
       }
+      _runBounded(queue, generation);
     }
     setState(() {});
   }
 
+  Future<void> _runBounded(List<Source> queue, int ticket) async {
+    const maxConcurrent = 5;
+    var index = 0;
+    Future<void> worker() async {
+      while (mounted && generation == ticket && index < queue.length) {
+        final s = queue[index++];
+        await fetch(s, ticket);
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < min(maxConcurrent, queue.length); i++) worker(),
+    ]);
+  }
+
   Future<void> fetch(Source s, int ticket) async {
     final lib = widget.lib;
-    setState(() {
-      waiting.add(s.id);
-      failed.remove(s.id);
-      access.remove(s.id);
-    });
+    if (mounted && generation == ticket) {
+      setState(() {
+        waiting.add(s.id);
+        failed.remove(s.id);
+        access.remove(s.id);
+      });
+    }
     try {
       final results = await lib.searchSource(s, query);
       if (!mounted ||
@@ -1232,16 +1293,65 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final lib = widget.lib;
-    final hits = {
+  List<Binding> _rankedHits(Library lib) {
+    final raw = <String, Binding>{
       if (query.isNotEmpty)
         for (final b in lib.videos.values)
           if (b.matches(query)) b.work: b,
       for (final b in lib.works)
         if (b.matches(query) || found.contains(b.work)) b.work: b,
     }.values.toList();
+    if (query.isEmpty) return raw;
+
+    // 跨源聚合：同名非 Bangumi 结果按规范化标题去重，优先保留已收藏/续播条目，并按匹配度排序。
+    final merged = <String, Binding>{};
+    final sourceCount = <String, int>{};
+    int priority(Binding b) =>
+        (b.work.startsWith('bgm:') ? 4 : 0) +
+        (lib.favorites.containsKey(b.work) ? 3 : 0) +
+        (lib.resume(b.work) != null ? 2 : 0) +
+        (b.local ? 1 : 0);
+
+    for (final b in raw) {
+      final groupKey = b.work.startsWith('bgm:') || b.local
+          ? b.work
+          : 'title:${normalizeSeriesTitle(b.title)}:${b.year ?? ''}';
+      sourceCount[groupKey] = (sourceCount[groupKey] ?? 0) + 1;
+      final existing = merged[groupKey];
+      if (existing == null || priority(b) > priority(existing)) {
+        merged[groupKey] = b;
+      }
+    }
+
+    final normQuery = normalizeSeriesTitle(query);
+    int relevance(Binding b) {
+      final normTitle = normalizeSeriesTitle(b.title);
+      if (normTitle == normQuery) return 0;
+      if (normTitle.startsWith(normQuery)) return 1;
+      if (normTitle.contains(normQuery)) return 2;
+      return 3;
+    }
+
+    final list = merged.entries.toList()
+      ..sort((a, b) {
+        final r = relevance(a.value).compareTo(relevance(b.value));
+        if (r != 0) return r;
+        final sc = (sourceCount[b.key] ?? 1).compareTo(sourceCount[a.key] ?? 1);
+        if (sc != 0) return sc;
+        return priority(b.value).compareTo(priority(a.value));
+      });
+    return [for (final e in list) e.value];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lib = widget.lib;
+    final hits = _rankedHits(lib);
+    final failedSources = [
+      for (final id in failed)
+        if (lib.sources[id] case final source? when lib.current(source)) source,
+    ];
+    final collapseFailures = failedSources.length > 2;
     return _Works(
       lib,
       hits,
@@ -1249,14 +1359,29 @@ class _SearchPageState extends State<SearchPage> {
       header: [
         TextField(
           controller: input,
+          onChanged: (_) => setState(() {}),
           onSubmitted: (_) => search(),
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
             hintText: '搜索影视、番剧或本地视频',
-            suffixIcon: IconButton(
-              onPressed: search,
-              icon: const Icon(Icons.search),
-              tooltip: '搜索',
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (input.text.isNotEmpty)
+                  IconButton(
+                    onPressed: () {
+                      input.clear();
+                      search();
+                    },
+                    icon: const Icon(Icons.close_rounded, size: 19),
+                    tooltip: '清空',
+                  ),
+                IconButton(
+                  onPressed: search,
+                  icon: const Icon(Icons.search),
+                  tooltip: '搜索',
+                ),
+              ],
             ),
           ),
         ),
@@ -1292,24 +1417,55 @@ class _SearchPageState extends State<SearchPage> {
           const LinearProgressIndicator(),
           Text('正在搜索 ${waiting.length} 个来源'),
         ],
-        for (final id in failed)
-          if (lib.sources[id] case final source? when lib.current(source))
+        if (collapseFailures) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ActionChip(
+                avatar: Icon(
+                  failuresExpanded
+                      ? Icons.expand_less_rounded
+                      : Icons.warning_amber_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  failuresExpanded
+                      ? '收起 ${failedSources.length} 个失败来源'
+                      : '${failedSources.length} 个来源连接失败 · 查看详情',
+                ),
+                onPressed: () =>
+                    setState(() => failuresExpanded = !failuresExpanded),
+              ),
+              TextButton.icon(
+                onPressed: () =>
+                    _runBounded(List<Source>.of(failedSources), generation),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('重试全部'),
+              ),
+            ],
+          ),
+        ],
+        if (!collapseFailures || failuresExpanded)
+          for (final source in failedSources)
             Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 TextButton(
                   onPressed: () => fetch(source, generation),
                   child: Text(
-                    '${source.name} ${access[id]?.message ?? '连接失败'} · 重试',
+                    '${source.name} ${access[source.id]?.message ?? '连接失败'} · 重试',
                   ),
                 ),
-                if (access[id] != null && source.rule != null)
+                if (access[source.id] != null && source.rule != null)
                   TextButton.icon(
                     onPressed: () => showSourceSite(
                       context,
                       lib,
                       source,
-                      reason: access[id]?.message,
+                      reason: access[source.id]?.message,
                     ),
                     icon: const Icon(Icons.open_in_browser),
                     label: const Text('打开原站'),
@@ -1403,6 +1559,8 @@ class _DetailsState extends State<Details> {
       relationsFailed = false;
   List<SubjectPerson> persons = const [];
   bool personsLoaded = false, loadingPersons = false, personsFailed = false;
+  bool episodeGrid = false;
+  bool reverseEpisodes = false;
 
   void _selectTab(int next) {
     setState(() => tab = next);
@@ -1622,6 +1780,47 @@ class _DetailsState extends State<Details> {
           ),
           child: const Text('打开原站'),
         ),
+      if (episodes.length > 1)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              Text(
+                '共 ${episodes.length} 集',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: context.muted,
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () =>
+                    setState(() => reverseEpisodes = !reverseEpisodes),
+                icon: Icon(
+                  reverseEpisodes
+                      ? Icons.arrow_upward_rounded
+                      : Icons.arrow_downward_rounded,
+                  size: 16,
+                ),
+                label: Text(reverseEpisodes ? '倒序' : '正序'),
+              ),
+              IconButton(
+                tooltip: episodeGrid ? '列表视图' : '网格选集',
+                onPressed: () => setState(() => episodeGrid = !episodeGrid),
+                icon: Icon(
+                  episodeGrid
+                      ? Icons.view_list_rounded
+                      : Icons.grid_view_rounded,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
+        ),
       for (final group in episodes.map((ep) => ep.info.group).toSet()) ...[
         Section(
           episodes
@@ -1632,8 +1831,103 @@ class _DetailsState extends State<Details> {
               .first
               .replaceFirst(RegExp(r'特别篇 \d+'), '特别篇'),
         ),
-        for (final e in episodes.where((e) => e.info.group == group))
-          Padding(
+        if (episodeGrid)
+          Builder(
+            builder: (context) {
+              final rawGroup = episodes
+                  .where((e) => e.info.group == group)
+                  .toList();
+              final groupEps = reverseEpisodes
+                  ? rawGroup.reversed.toList()
+                  : rawGroup;
+              final cols = MediaQuery.sizeOf(context).width >= 900
+                  ? 8
+                  : MediaQuery.sizeOf(context).width >= 600
+                  ? 6
+                  : 4;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: 2.0,
+                  ),
+                  itemCount: groupEps.length,
+                  itemBuilder: (context, idx) {
+                    final e = groupEps[idx];
+                    final available = e.lines.isNotEmpty;
+                    final watched = lib.history[e.id];
+                    final isUnread =
+                        follow?.unread.contains(e.id) == true &&
+                        watched == null;
+                    final label = switch (e.info.kind) {
+                      'regular' => '第${e.info.number}集',
+                      'special' => 'SP${e.info.number}',
+                      _ => e.info.label,
+                    };
+                    return Material(
+                      color: watched?.done == true
+                          ? context.palette.primaryContainer.withValues(
+                              alpha: 0.45,
+                            )
+                          : context.palette.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(12),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: available ? () => play(context, lib, e) : null,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: watched != null
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: available
+                                      ? context.palette.onSurface
+                                      : context.muted,
+                                ),
+                              ),
+                            ),
+                            if (isUnread)
+                              Positioned(
+                                top: 5,
+                                right: 5,
+                                child: Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: context.mint,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          )
+        else
+          for (final e in (reverseEpisodes
+              ? episodes.where((e) => e.info.group == group).toList().reversed
+              : episodes.where((e) => e.info.group == group)))
+            Padding(
             padding: const EdgeInsets.only(bottom: 6),
             child: Material(
               color: context.palette.surfaceContainerLow,
@@ -1810,8 +2104,13 @@ class _DetailsState extends State<Details> {
                   borderRadius: BorderRadius.circular(16),
                 ),
                 icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(
-                  '${lib.resume(work.work) == null ? '播放' : '续播'} · ${start.info.label}',
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 210),
+                  child: Text(
+                    '${lib.resume(work.work) == null ? '播放' : '续播'} · ${start.info.label}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 onPressed: () => play(context, lib, start),
               )

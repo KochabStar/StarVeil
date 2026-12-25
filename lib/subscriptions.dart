@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -170,6 +171,7 @@ class _SourceManagerState extends State<SourceManager> {
   bool busy = false;
   String? error;
   String? batchNotice;
+  final brokenIds = <String>{};
 
   Future<void> checkAllSubscriptions() async {
     final entries = lib.subscriptions.entries.toList();
@@ -177,50 +179,121 @@ class _SourceManagerState extends State<SourceManager> {
     setState(() {
       busy = true;
       error = null;
-      batchNotice = null;
+      batchNotice = '正在检查订阅 (0 / ${entries.length})…';
     });
-    var updatedCount = 0;
+    var done = 0;
     var failedCount = 0;
     final candidates = <({Source source, Uri url})>[];
     try {
-      for (final entry in entries) {
-        try {
-          final raw = await readRule(RuleRequest.get(entry.value));
-          final source = Source.parse(raw);
-          if (source.id != entry.key) {
+      var cursor = 0;
+      Future<void> worker() async {
+        while (cursor < entries.length) {
+          final entry = entries[cursor++];
+          try {
+            final raw = await readRule(RuleRequest.get(entry.value));
+            final source = Source.parse(raw);
+            if (source.id != entry.key) {
+              failedCount++;
+            } else {
+              final original = lib.sources[source.id];
+              final same =
+                  original != null &&
+                  jsonEncode(source.data) == jsonEncode(original.data);
+              if (!same) {
+                candidates.add((source: source, url: entry.value));
+              }
+            }
+          } catch (_) {
             failedCount++;
-            continue;
+          } finally {
+            done++;
+            if (mounted) {
+              setState(() {
+                batchNotice = '正在检查订阅 ($done / ${entries.length})…';
+              });
+            }
           }
-          final original = lib.sources[source.id];
-          final same =
-              original != null &&
-              jsonEncode(source.data) == jsonEncode(original.data);
-          if (!same) {
-            candidates.add((source: source, url: entry.value));
-          }
-        } catch (_) {
-          failedCount++;
         }
       }
+
+      await Future.wait([
+        for (var i = 0; i < min(5, entries.length); i++) worker(),
+      ]);
     } finally {
       if (mounted) setState(() => busy = false);
     }
     if (!mounted) return;
-    for (final item in candidates) {
-      if (!mounted) break;
-      final applied = await previewSource(
+    var updatedCount = 0;
+    if (candidates.length == 1) {
+      final item = candidates.single;
+      if (await previewSource(context, lib, item.source, url: item.url)) {
+        updatedCount = 1;
+      }
+    } else if (candidates.length > 1) {
+      final result = await previewBatchSources(
         context,
         lib,
-        item.source,
-        url: item.url,
+        [for (final item in candidates) (source: item.source, url: item.url)],
       );
-      if (applied) updatedCount++;
+      updatedCount = result.length;
     }
     if (mounted) {
       setState(() {
         batchNotice =
             '已检查 ${entries.length} 条订阅：发现 ${candidates.length} 条更新，已应用 $updatedCount 条${failedCount > 0 ? '，$failedCount 条失败' : ''}';
       });
+    }
+  }
+
+  Future<void> checkAllSourcesHealth() async {
+    final targets = lib.searchable.toList();
+    if (targets.isEmpty || busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+      brokenIds.clear();
+      batchNotice = '正在批量检测来源 (0 / ${targets.length})…';
+    });
+    var done = 0;
+    var okCount = 0;
+    try {
+      var cursor = 0;
+      Future<void> worker() async {
+        while (cursor < targets.length) {
+          final s = targets[cursor++];
+          final sw = Stopwatch()..start();
+          try {
+            await lib.searchSource(s, '星');
+            sw.stop();
+            okCount++;
+            if (lib.current(s)) {
+              lib.checks[s.id] = '可用 · ${sw.elapsedMilliseconds}ms';
+            }
+          } catch (_) {
+            brokenIds.add(s.id);
+          } finally {
+            done++;
+            if (mounted) {
+              setState(() {
+                batchNotice =
+                    '正在批量检测来源 ($done / ${targets.length}) · 可用 $okCount / 异常 ${brokenIds.length}';
+              });
+            }
+          }
+        }
+      }
+
+      await Future.wait([
+        for (var i = 0; i < min(5, targets.length); i++) worker(),
+      ]);
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          batchNotice =
+              '检测完成：共 ${targets.length} 个已启用来源，可用 $okCount 个，异常 ${brokenIds.length} 个';
+        });
+      }
     }
   }
   void edit({Source? source, Json? draft, Source? trial}) {
@@ -394,7 +467,17 @@ class _SourceManagerState extends State<SourceManager> {
           onTap: busy ? null : checkAllSubscriptions,
           leading: const Icon(Icons.sync_rounded),
           title: const Text('检查全部订阅更新'),
-          subtitle: Text('逐条核对 ${lib.subscriptions.length} 个已订阅规则源的更新'),
+          subtitle: Text('并发核对 ${lib.subscriptions.length} 个已订阅规则源的更新'),
+          trailing: const Icon(Icons.chevron_right),
+        ),
+      ],
+      if (lib.searchable.isNotEmpty) ...[
+        const Divider(height: 1, indent: 56, endIndent: 16),
+        ListTile(
+          onTap: busy ? null : checkAllSourcesHealth,
+          leading: const Icon(Icons.speed_rounded),
+          title: const Text('批量检测已启用来源'),
+          subtitle: Text('并发测速并筛选失效源（共 ${lib.searchable.length} 个）'),
           trailing: const Icon(Icons.chevron_right),
         ),
       ],
@@ -402,7 +485,28 @@ class _SourceManagerState extends State<SourceManager> {
       if (batchNotice != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-          child: Text(batchNotice!, style: TextStyle(color: context.mint)),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(batchNotice!, style: TextStyle(color: context.mint)),
+              if (!busy && brokenIds.isNotEmpty)
+                ActionChip(
+                  avatar: const Icon(Icons.block_rounded, size: 16),
+                  label: Text('一键停用 ${brokenIds.length} 个异常源'),
+                  onPressed: () {
+                    for (final id in brokenIds) {
+                      if (lib.sources.containsKey(id)) lib.enable(id, false);
+                    }
+                    setState(() {
+                      batchNotice = '已停用 ${brokenIds.length} 个异常来源';
+                      brokenIds.clear();
+                    });
+                  },
+                ),
+            ],
+          ),
         ),
       if (error != null)
         Padding(

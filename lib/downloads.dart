@@ -306,20 +306,38 @@ class DownloadQueue extends ChangeNotifier {
     Uri uri, {
     int start = 0,
   }) async {
-    _check(t);
-    if (!(allowLoopback && uri.scheme == 'http' && uri.host == '127.0.0.1')) {
-      https(uri.toString());
+    var current = uri;
+    for (var hop = 0; hop <= 3; hop++) {
+      _check(t);
+      if (!(allowLoopback &&
+          current.scheme == 'http' &&
+          current.host == '127.0.0.1')) {
+        https(current.toString());
+      }
+      final request = await _client!
+          .getUrl(current)
+          .timeout(const Duration(seconds: 15));
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (start > 0) {
+        request.headers.set('Range', 'bytes=$start-');
+        request.headers.set('If-Range', t.validator!);
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        await response.drain<void>();
+        if (location == null || location.trim().isEmpty || hop == 3) {
+          throw const FormatException('下载重定向次数过多或无效');
+        }
+        current = current.resolve(location.trim());
+        continue;
+      }
+      return response;
     }
-    final request = await _client!
-        .getUrl(uri)
-        .timeout(const Duration(seconds: 15));
-    request.followRedirects = false;
-    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    if (start > 0) {
-      request.headers.set('Range', 'bytes=$start-');
-      request.headers.set('If-Range', t.validator!);
-    }
-    return request.close().timeout(const Duration(seconds: 20));
+    throw const FormatException('下载请求失败');
   }
 
   Future<String> _text(DownloadTask t, Uri uri) async {
@@ -381,11 +399,18 @@ class DownloadQueue extends ChangeNotifier {
       t.validator = _validator(res);
       _save(t);
       final clock = Stopwatch()..start();
+      final persistClock = Stopwatch()..start();
       await for (final chunk in res.timeout(const Duration(seconds: 20))) {
         _check(t);
         await sink.writeFrom(chunk);
         t.received += chunk.length;
-        if (clock.elapsedMilliseconds >= 250 && !_disposed) {
+        if (persistClock.elapsedMilliseconds >= 2000 && !_disposed) {
+          await sink.flush();
+          _save(t);
+          persistClock.reset();
+          clock.reset();
+        } else if (clock.elapsedMilliseconds >= 250 && !_disposed) {
+          _syncForegroundService();
           notifyListeners();
           clock.reset();
         }
@@ -403,32 +428,66 @@ class DownloadQueue extends ChangeNotifier {
         : res.headers.value('last-modified');
   }
 
+  Uri? _pickMasterVariant(Uri base, List<String> lines) {
+    Uri? bestUri;
+    var bestBandwidth = -1;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+      final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+      final bw = int.tryParse(bwMatch?.group(1) ?? '') ?? 0;
+      for (var j = i + 1; j < lines.length; j++) {
+        if (!lines[j].startsWith('#')) {
+          if (bw >= bestBandwidth) {
+            bestBandwidth = bw;
+            bestUri = base.resolve(lines[j]);
+          }
+          break;
+        }
+      }
+    }
+    return bestUri;
+  }
+
   Future<void> _hls(DownloadTask t, Uri uri) async {
-    final manifest = await _text(t, uri);
-    final lines = const LineSplitter()
+    var mediaUri = uri;
+    var manifest = await _text(t, mediaUri);
+    var lines = const LineSplitter()
         .convert(manifest)
         .map((v) => v.trim())
         .where((v) => v.isNotEmpty)
         .toList();
+    if (lines.firstOrNull == '#EXTM3U' &&
+        lines.any((v) => v.startsWith('#EXT-X-STREAM-INF:'))) {
+      final variant = _pickMasterVariant(mediaUri, lines);
+      if (variant == null) throw const FormatException('无法解析主播放列表');
+      mediaUri = variant;
+      manifest = await _text(t, mediaUri);
+      lines = const LineSplitter()
+          .convert(manifest)
+          .map((v) => v.trim())
+          .where((v) => v.isNotEmpty)
+          .toList();
+    }
     if (lines.firstOrNull != '#EXTM3U' ||
         !lines.contains('#EXT-X-ENDLIST') ||
         lines.any(
           (v) => RegExp(
-            '^#EXT-X-(KEY|MAP|BYTERANGE|STREAM-INF|DISCONTINUITY|GAP|PART|MEDIA:)',
+            '^#EXT-X-(KEY|MAP|BYTERANGE|STREAM-INF|GAP|PART|MEDIA:)',
           ).hasMatch(v),
         )) {
-      throw const FormatException('仅支持未加密、连续的 MPEG-TS 点播清单');
+      throw const FormatException('仅支持未加密的 MPEG-TS 点播清单');
     }
     final urls = lines
         .where((l) => !l.startsWith('#'))
-        .map(uri.resolve)
+        .map(mediaUri.resolve)
         .toList();
     if (urls.isEmpty ||
         urls.length > 10000 ||
         urls.length != lines.where((l) => l.startsWith('#EXTINF:')).length) {
       throw const FormatException('分片清单不完整');
     }
-    final tag = sha256.convert(utf8.encode('$uri\n$manifest')).toString();
+    final tag = sha256.convert(utf8.encode('$mediaUri\n$manifest')).toString();
     final partial = file(t, 'part');
     if (t.validator != tag ||
         !await partial.exists() ||
@@ -445,25 +504,54 @@ class DownloadQueue extends ChangeNotifier {
       await sink.truncate(t.received);
       await sink.setPosition(t.received);
       _save(t);
+      final persistClock = Stopwatch()..start();
+      var unsavedSegments = 0;
       while (t.segments < urls.length) {
         final res = await _get(t, urls[t.segments]);
         if (res.statusCode != 200) throw const FormatException('分片下载失败');
         int bytes = 0;
+        var synced = false;
         await for (final chunk in res.timeout(const Duration(seconds: 20))) {
           _check(t);
-          if (bytes == 0 && chunk.isNotEmpty && chunk.first != 0x47) {
-            throw const FormatException('非 MPEG-TS 分片');
+          if (chunk.isEmpty) continue;
+          if (!synced) {
+            // 部分源会在 TS 包前伪装 PNG/BMP 头，定位首个 0x47 同步字节（最多扫描前 512 字节）。
+            final limit = chunk.length < 512 ? chunk.length : 512;
+            var offset = -1;
+            for (var i = 0; i < limit; i++) {
+              if (chunk[i] == 0x47 &&
+                  (i + 188 >= chunk.length || chunk[i + 188] == 0x47)) {
+                offset = i;
+                break;
+              }
+            }
+            if (offset < 0) throw const FormatException('非 MPEG-TS 分片');
+            synced = true;
+            final payload = offset == 0 ? chunk : chunk.sublist(offset);
+            await sink.writeFrom(payload);
+            bytes += payload.length;
+          } else {
+            await sink.writeFrom(chunk);
+            bytes += chunk.length;
           }
-          await sink.writeFrom(chunk);
-          bytes += chunk.length;
         }
         if (bytes == 0 || bytes % 188 != 0) {
           throw const FormatException('分片不完整');
         }
-        await sink.flush();
         t.received += bytes;
         t.segments++;
-        _save(t);
+        unsavedSegments++;
+        if (unsavedSegments >= 4 ||
+            persistClock.elapsedMilliseconds >= 1500 ||
+            t.segments == urls.length) {
+          await sink.flush();
+          _save(t);
+          unsavedSegments = 0;
+          persistClock.reset();
+        } else if (!_disposed) {
+          _syncForegroundService();
+          notifyListeners();
+        }
       }
       t.total = t.received;
     } finally {

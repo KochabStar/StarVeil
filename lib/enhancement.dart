@@ -19,43 +19,48 @@ enum UpscaleMode {
     group: null,
     minScale: 1.0,
     assetShaders: [],
+    androidAssetShaders: [],
   ),
   cas(
     '清晰锐化',
     'AMD CAS',
-    '超低负载自适应锐化，几乎不占显卡，手机与核显首选',
+    '超低负载对比度自适应锐化，几乎不占显卡，手机与核显首选',
     group: UpscaleGroup.general,
     minScale: 1.01,
     assetShaders: ['assets/shaders/CAS-scaled.glsl'],
+    androidAssetShaders: ['assets/shaders/CAS.glsl'],
   ),
   fsr(
     '通用超分',
     'AMD FSR',
-    '空间超分 + RCAS 锐化，影视与动漫通吃，流畅省电',
+    '空间超分 + RCAS 锐化，影视与动漫通吃，流畅省电（仅桌面端）',
     group: UpscaleGroup.general,
     minScale: 1.01,
     assetShaders: ['assets/shaders/FSR.glsl'],
+    androidAssetShaders: null,
   ),
   artCnn(
     '影视画质',
     'ArtCNN C4F16',
-    '神经网络超分，真人影视肤质与细节自然不油画',
+    '神经网络超分，真人影视肤质与细节自然不油画（需桌面 OpenGL 4.3+）',
     group: UpscaleGroup.general,
     minScale: 1.3,
     assetShaders: ['assets/shaders/ArtCNN_C4F16.glsl'],
+    androidAssetShaders: null,
   ),
   artCnnHigh(
     '影视旗舰',
     'ArtCNN C4F32',
-    '高精度神经网络超分，细节更扎实，建议独立显卡使用',
+    '高精度神经网络超分，细节更扎实，建议桌面独立显卡使用',
     group: UpscaleGroup.general,
     minScale: 1.3,
     assetShaders: ['assets/shaders/ArtCNN_C4F32.glsl'],
+    androidAssetShaders: null,
   ),
   light(
     '动漫轻量',
     'Anime4K S',
-    '二次元线条增强 + 防高光溢出，优先流畅，手机可先试用',
+    '二次元线条修复增强 + 防高光溢出，优先流畅，手机可先试用',
     group: UpscaleGroup.anime,
     minScale: 1.2,
     assetShaders: [
@@ -63,17 +68,25 @@ enum UpscaleMode {
       'assets/anime4k/Anime4K_Restore_CNN_S.glsl',
       'assets/anime4k/Anime4K_Upscale_CNN_x2_S.glsl',
     ],
+    androidAssetShaders: [
+      'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
+      'assets/anime4k/Anime4K_Restore_CNN_S.glsl',
+    ],
   ),
   balanced(
     '动漫均衡',
     'Anime4K M',
-    '二次元线条增强 + 防高光溢出，兼顾细节与流畅度',
+    '二次元线条修复增强 + 防高光溢出，兼顾细节与流畅度',
     group: UpscaleGroup.anime,
     minScale: 1.2,
     assetShaders: [
       'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
       'assets/anime4k/Anime4K_Restore_CNN_M.glsl',
       'assets/anime4k/Anime4K_Upscale_CNN_x2_M.glsl',
+    ],
+    androidAssetShaders: [
+      'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
+      'assets/anime4k/Anime4K_Restore_CNN_M.glsl',
     ],
   ),
   quality(
@@ -87,6 +100,10 @@ enum UpscaleMode {
       'assets/anime4k/Anime4K_Restore_CNN_VL.glsl',
       'assets/anime4k/Anime4K_Upscale_CNN_x2_VL.glsl',
     ],
+    androidAssetShaders: [
+      'assets/anime4k/Anime4K_Clamp_Highlights.glsl',
+      'assets/anime4k/Anime4K_Restore_CNN_VL.glsl',
+    ],
   );
 
   const UpscaleMode(
@@ -96,12 +113,19 @@ enum UpscaleMode {
     required this.group,
     required this.minScale,
     required this.assetShaders,
+    required this.androidAssetShaders,
   });
 
   final String label, model, description;
   final UpscaleGroup? group;
   final double minScale;
   final List<String> assetShaders;
+  final List<String>? androidAssetShaders;
+
+  bool get supportedOnAndroid => androidAssetShaders != null;
+
+  List<String> shadersFor({required bool android}) =>
+      android ? (androidAssetShaders ?? const []) : assetShaders;
 
   String get displayTitle => model.isEmpty ? label : '$label · $model';
 
@@ -140,10 +164,13 @@ class Anime4K {
 
   static Future<List<String>> prepare(
     UpscaleMode mode,
-    Directory directory,
-  ) async {
+    Directory directory, {
+    bool? android,
+  }) async {
+    final useAndroid = android ?? Platform.isAndroid;
+    final selected = mode.shadersFor(android: useAndroid);
     final paths = <String>[];
-    for (final asset in mode.assetShaders) {
+    for (final asset in selected) {
       final name = asset.split('/').last;
       final file = File.fromUri(directory.uri.resolve(name));
       final data = await rootBundle.load(asset);
@@ -165,10 +192,13 @@ class Anime4K {
   }) async {
     final native = player.platform;
     if (native is! NativePlayer || native.disposed) throw StateError('播放器不可用');
-    final paths = mode == UpscaleMode.off
+    final effectiveMode = Platform.isAndroid && !mode.supportedOnAndroid
+        ? UpscaleMode.cas
+        : mode;
+    final paths = effectiveMode == UpscaleMode.off
         ? <String>[]
         : await prepare(
-            mode,
+            effectiveMode,
             directory ?? await getApplicationSupportDirectory(),
           );
     if (native.disposed) return;
@@ -208,15 +238,21 @@ class UpscaleChoices extends StatelessWidget {
   final ValueChanged<UpscaleMode> onChanged;
   final EdgeInsets padding;
   static String get hint => Platform.isAndroid
-      ? '仅原生播放器生效。Android 输出尺寸由播放内核决定；建议先试用清晰锐化、AMD FSR 或动漫轻量。'
+      ? '仅原生播放器生效。Android 端运行 1:1 锐化（AMD CAS）与 Anime4K 线条修复；FSR/ArtCNN 仅限桌面端。'
       : '仅原生播放器生效。输出画面大于片源时按需执行超分（影视推荐 AMD FSR / ArtCNN，动漫推荐 Anime4K）。';
 
-  Widget _tile(UpscaleMode mode) => RadioListTile<UpscaleMode>(
-    contentPadding: padding,
-    value: mode,
-    title: Text(mode.displayTitle),
-    subtitle: Text(mode.description),
-  );
+  Widget _tile(UpscaleMode mode) {
+    final disabled = Platform.isAndroid && !mode.supportedOnAndroid;
+    return RadioListTile<UpscaleMode>(
+      contentPadding: padding,
+      value: mode,
+      enabled: !disabled,
+      title: Text(mode.displayTitle),
+      subtitle: Text(
+        disabled ? '${mode.description}（当前 Android 端暂不支持）' : mode.description,
+      ),
+    );
+  }
 
   Widget _heading(BuildContext context, String text) => Padding(
     padding: EdgeInsets.fromLTRB(

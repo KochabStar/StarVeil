@@ -130,7 +130,7 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
                 resolving = isResolve
                 if (isResolve) {
                     resolveOrigin = uri.encodedAuthority
-                    open(RESOLVE_PROFILE, uri, FrameLayout.LayoutParams(1, 1), isResolve = true)
+                    open(RESOLVE_PROFILE, uri, FrameLayout.LayoutParams(1024, 576), isResolve = true)
                 } else {
                     if (call.argument<Boolean>("playback") == true) episode = raw
                     open(name, uri, bounds(call), isResolve = false)
@@ -198,9 +198,12 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
             container.alpha = 0f
             container.isClickable = false
             container.isFocusable = false
+        } else {
+            container.keepScreenOn = true
         }
         frame = container
         val page = WebView(activity)
+        if (!isResolve) page.keepScreenOn = true
         view = page
         WebViewCompat.setProfile(page, name)
         page.settings.apply {
@@ -212,7 +215,7 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
             setSupportMultipleWindows(true)
             domStorageEnabled = true
             javaScriptEnabled = true
-            mediaPlaybackRequiresUserGesture = true
+            mediaPlaybackRequiresUserGesture = !isResolve
             if (isResolve) {
                 blockNetworkImage = true
                 cacheMode = WebSettings.LOAD_NO_CACHE
@@ -253,7 +256,13 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
                 }
                 hide = callback
                 custom = view
-                container.addView(view, FrameLayout.LayoutParams(-1, -1))
+                view.keepScreenOn = true
+                val decor = activity.window.decorView as? ViewGroup
+                if (decor != null) {
+                    decor.addView(view, FrameLayout.LayoutParams(-1, -1))
+                } else {
+                    container.addView(view, FrameLayout.LayoutParams(-1, -1))
+                }
             }
 
             override fun onHideCustomView() = exitCustom()
@@ -265,7 +274,7 @@ internal class SitePlayer(private val activity: Activity) : MethodChannel.Method
     }
 
     private fun exitCustom() {
-        custom?.let { frame?.removeView(it) }
+        custom?.let { (it.parent as? ViewGroup)?.removeView(it) }
         custom = null
         val callback = hide
         hide = null

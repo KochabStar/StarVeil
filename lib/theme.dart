@@ -88,10 +88,10 @@ ThemeData appTheme({
     colors = colors.copyWith(
       surface: Colors.black,
       surfaceContainerLowest: Colors.black,
-      surfaceContainerLow: const Color(0xff0a0c0a),
-      surfaceContainer: const Color(0xff0f120f),
-      surfaceContainerHigh: const Color(0xff171b17),
-      surfaceContainerHighest: const Color(0xff202520),
+      surfaceContainerLow: const Color(0xff0b0b0e),
+      surfaceContainer: Colors.black,
+      surfaceContainerHigh: const Color(0xff141418),
+      surfaceContainerHighest: const Color(0xff1d1d22),
     );
   }
   return ThemeData(

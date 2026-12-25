@@ -468,7 +468,12 @@ class CatalogRule {
     final lines = <String, Binding>{};
     final displaySeason = data['season'] ?? entry.displaySeason;
     final page = api ? chapterConfig['episodePage'] as Json? : null;
-    for (final chapter in _chapters(doc, trace)) {
+    final chapters = _chapters(doc, trace).toList();
+    final roadCounts = <int, int>{};
+    for (final c in chapters) {
+      roadCounts[c.road] = (roadCounts[c.road] ?? 0) + 1;
+    }
+    for (final chapter in chapters) {
       final (road: i, episode: j, name: roadName, title: raw, :link) = chapter;
       final Uri target;
       if (page == null) {
@@ -491,11 +496,28 @@ class CatalogRule {
           target.userInfo.isNotEmpty) {
         continue;
       }
+      final cleanRaw = raw
+          .replaceAll(RegExp(r'[\(（\[【][^\)）\]】]*[\)）\]】]'), '')
+          .trim();
       final match = RegExp(
-        r'^(?:(SP|OVA|特别篇)\s*|第\s*)?0*(\d+)\s*(?:集|话|話)?$',
+        r'^(?:(SP|OVA|OAD|特别篇|番外)\s*|第\s*|EP?\s*)?0*(\d+)\s*(?:集|话|話|期)?$',
         caseSensitive: false,
-      ).firstMatch(raw);
-      final number = int.tryParse(match?[2] ?? '') ?? 0;
+      ).firstMatch(cleanRaw);
+      var number = int.tryParse(match?[2] ?? '') ?? 0;
+      var kind = number == 0
+          ? 'unknown'
+          : match?[1] != null
+          ? 'special'
+          : 'regular';
+      if (number == 0 &&
+          roadCounts[i] == 1 &&
+          RegExp(
+            r'^(?:HD|BD|TC|TS|4K|1080P|720P|正片|超清|高清|蓝光|抢先版?|国语|粤语|中字|原声|无删减|全集|完整版)(?:[\s\-·_]*(?:HD|BD|中字|国语|粤语|高清|超清|蓝光|版))?$',
+            caseSensitive: false,
+          ).hasMatch(cleanRaw)) {
+        number = 1;
+        kind = 'regular';
+      }
       final row = Binding.fromRule(source.id, source.name, {
         'series': ref,
         'id': jsonEncode([
@@ -507,11 +529,7 @@ class CatalogRule {
         'raw': raw,
         'episode': number,
         'season': entry.season,
-        'kind': number == 0
-            ? 'unknown'
-            : match?[1] != null
-            ? 'special'
-            : 'regular',
+        'kind': kind,
         'url': target.toString(),
         'cut': data['cut'] ?? '',
       });

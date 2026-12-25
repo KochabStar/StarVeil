@@ -82,11 +82,12 @@ class RuleRequest {
         'accept',
         'accept-language',
         'user-agent',
+        'x-requested-with',
       }.contains(key)) {
         headers[key] = value;
       } else {
         throw const FormatException(
-          '请求头仅支持 Accept、Accept-Language、User-Agent 和匹配的 Content-Type',
+          '请求头仅支持 Accept、Accept-Language、User-Agent、X-Requested-With 和匹配的 Content-Type',
         );
       }
     }
@@ -162,50 +163,168 @@ class RuleAccessException extends FormatException {
   }
 }
 
-Future<String> readRule(RuleRequest request) async {
-  final uri = https(request.uri.toString());
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-  Future<String> send() async {
-    final req = await client.openUrl(request.method, uri);
-    req.followRedirects = false;
-    request.headers.forEach(req.headers.set);
-    if (request.body case final body?) {
-      final bytes = utf8.encode(body);
-      req.contentLength = bytes.length;
-      req.add(bytes);
+/// 可取消令牌，用于在新搜索开始或页面销毁时中止在途请求。
+class RuleCancelToken {
+  bool _cancelled = false;
+  final _callbacks = <void Function()>[];
+  bool get isCancelled => _cancelled;
+
+  void onCancel(void Function() cb) {
+    if (_cancelled) {
+      cb();
+    } else {
+      _callbacks.add(cb);
     }
-    final res = await req.close();
-    RuleAccessException.check(
-      res.statusCode,
-      mitigation: res.headers['cf-mitigated']?.firstOrNull,
-      location: res.headers[HttpHeaders.locationHeader]?.firstOrNull,
-    );
-    final denied = res.statusCode == 403;
-    if (res.statusCode != 200 && !denied) {
-      throw HttpException('HTTP ${res.statusCode}');
-    }
-    final bytes = <int>[];
-    await for (final chunk in res) {
-      if (denied) {
-        bytes.addAll(chunk.take(65536 - bytes.length));
-        if (bytes.length >= 65536) break;
-        continue;
-      }
-      if (bytes.length + chunk.length > ruleResponseLimit) {
-        throw const FormatException('响应超过 2 MB');
-      }
-      bytes.addAll(chunk);
-    }
-    final body = utf8.decode(bytes, allowMalformed: denied);
-    RuleAccessException.check(res.statusCode, body: body);
-    if (denied) throw const RuleAccessException('站点拒绝访问（HTTP 403）');
-    return body;
   }
 
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final cb in List<void Function()>.of(_callbacks)) {
+      try {
+        cb();
+      } catch (_) {}
+    }
+    _callbacks.clear();
+  }
+}
+
+class _AsyncSemaphore {
+  _AsyncSemaphore(this.maxConcurrent);
+  final int maxConcurrent;
+  int _active = 0;
+  final _waiters = <Completer<void>>[];
+
+  Future<void> acquire() {
+    if (_active < maxConcurrent) {
+      _active++;
+      return Future<void>.value();
+    }
+    final c = Completer<void>();
+    _waiters.add(c);
+    return c.future;
+  }
+
+  void release() {
+    if (_waiters.isNotEmpty) {
+      _waiters.removeAt(0).complete();
+    } else if (_active > 0) {
+      _active--;
+    }
+  }
+}
+
+final _rulePool = _AsyncSemaphore(6);
+HttpClient? _sharedRuleClient;
+
+HttpClient _ruleHttpClient() => _sharedRuleClient ??= HttpClient()
+  ..connectionTimeout = const Duration(seconds: 6)
+  ..idleTimeout = const Duration(seconds: 15);
+
+bool isPrivateNetworkHost(String host) {
+  final lower = host.trim().toLowerCase();
+  if (lower.isEmpty ||
+      lower == 'localhost' ||
+      lower.endsWith('.localhost') ||
+      lower.endsWith('.local')) {
+    return true;
+  }
+  final ip = InternetAddress.tryParse(lower);
+  if (ip == null) return false;
+  if (ip.isLoopback || ip.isLinkLocal || ip.isMulticast) return true;
+  final raw = ip.rawAddress;
+  if (ip.type == InternetAddressType.IPv4 && raw.length == 4) {
+    if (raw[0] == 0 || raw[0] == 10 || raw[0] == 127) return true;
+    if (raw[0] == 172 && raw[1] >= 16 && raw[1] <= 31) return true;
+    if (raw[0] == 192 && raw[1] == 168) return true;
+    if (raw[0] == 169 && raw[1] == 254) return true;
+    if (raw[0] == 100 && raw[1] >= 64 && raw[1] <= 127) return true;
+  } else if (ip.type == InternetAddressType.IPv6 && raw.length == 16) {
+    if ((raw[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+    if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return true; // fe80::/10
+  }
+  return false;
+}
+
+Future<String> readRule(
+  RuleRequest request, {
+  RuleCancelToken? cancel,
+}) async {
+  if (cancel?.isCancelled == true) {
+    throw const HttpException('请求已取消');
+  }
+  await _rulePool.acquire();
   try {
-    return await send().timeout(const Duration(seconds: 12));
+    if (cancel?.isCancelled == true) {
+      throw const HttpException('请求已取消');
+    }
+    var currentUri = https(request.uri.toString());
+    if (isPrivateNetworkHost(currentUri.host)) {
+      throw const FormatException('禁止访问本机或内网地址');
+    }
+    final hasOverrides = HttpOverrides.current != null;
+    final client = hasOverrides
+        ? (HttpClient()..connectionTimeout = const Duration(seconds: 6))
+        : _ruleHttpClient();
+    HttpClientRequest? activeReq;
+    cancel?.onCancel(() {
+      try {
+        activeReq?.abort();
+      } catch (_) {}
+    });
+
+    Future<String> send() async {
+      if (cancel?.isCancelled == true) throw const HttpException('请求已取消');
+      final req = await client.openUrl(request.method, currentUri);
+      activeReq = req;
+      req.followRedirects = false;
+      request.headers.forEach(req.headers.set);
+      if (!request.headers.containsKey('referer')) {
+        req.headers.set(HttpHeaders.refererHeader, '${currentUri.origin}/');
+      }
+      if (request.body case final body?) {
+        final bytes = utf8.encode(body);
+        req.contentLength = bytes.length;
+        req.add(bytes);
+      }
+      final res = await req.close();
+      activeReq = null;
+      RuleAccessException.check(
+        res.statusCode,
+        mitigation: res.headers['cf-mitigated']?.firstOrNull,
+        location: res.headers[HttpHeaders.locationHeader]?.firstOrNull,
+      );
+      final denied = res.statusCode == 403;
+      if (res.statusCode != 200 && !denied) {
+        await res.drain<void>();
+        throw HttpException('HTTP ${res.statusCode}');
+      }
+      final bytes = <int>[];
+      await for (final chunk in res) {
+        if (cancel?.isCancelled == true) throw const HttpException('请求已取消');
+        if (denied) {
+          bytes.addAll(chunk.take(65536 - bytes.length));
+          if (bytes.length >= 65536) break;
+          continue;
+        }
+        if (bytes.length + chunk.length > ruleResponseLimit) {
+          throw const FormatException('响应超过 2 MB');
+        }
+        bytes.addAll(chunk);
+      }
+      final body = utf8.decode(bytes, allowMalformed: true);
+      RuleAccessException.check(res.statusCode, body: body);
+      if (denied) throw const RuleAccessException('站点拒绝访问（HTTP 403）');
+      return body;
+    }
+
+    try {
+      return await send().timeout(const Duration(seconds: 12));
+    } finally {
+      if (hasOverrides) client.close(force: true);
+    }
   } finally {
-    client.close(force: true);
+    _rulePool.release();
   }
 }
 

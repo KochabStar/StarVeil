@@ -42,6 +42,7 @@ class PosterList extends StatelessWidget {
       final rows = (itemCount / columns).ceil();
       return ListView.builder(
         controller: controller,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: EdgeInsets.fromLTRB(inset, 4, inset, 28),
         itemCount: header.length + rows + footer.length,
         itemBuilder: (context, index) {
@@ -141,7 +142,7 @@ class _PosterCardState extends State<PosterCard> {
                           alignment: Alignment.centerLeft,
                           child: DecoratedBox(
                             decoration: BoxDecoration(
-                              color: const Color(0xd9152217),
+                              color: const Color(0xd914161a),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Padding(

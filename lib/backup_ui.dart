@@ -109,6 +109,7 @@ class _BackupPageState extends State<BackupPage> {
     ], '确认上传');
     if (!ok || !mounted) return null;
     await target.upload(snapshot);
+    password.clear();
     return '上传成功 · ${snapshot.rows.length} 条记录';
   }
 
@@ -154,6 +155,7 @@ class _BackupPageState extends State<BackupPage> {
     if (!ok || !mounted) return null;
     store.apply(plan);
     selected.clear();
+    if (!undo) password.clear();
     return undo ? '已撤销上次恢复' : '恢复完成 · 已保留恢复前的本机记录';
   }
 
@@ -165,7 +167,9 @@ class _BackupPageState extends State<BackupPage> {
     }.where(publicLink).toList();
     return Scaffold(
       appBar: windowBar(title: const Text('WebDAV 备份与恢复')),
-      body: Center(
+      body: SafeArea(
+        top: false,
+        child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),
           child: ListView(
@@ -182,12 +186,14 @@ class _BackupPageState extends State<BackupPage> {
                   labelText: '已有目录的 HTTPS 地址',
                   hintText: 'https://example.org/dav/StarVeil/',
                 ),
+                textInputAction: TextInputAction.next,
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: username,
                 enabled: !busy,
                 autocorrect: false,
+                textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(labelText: '用户名'),
               ),
               const SizedBox(height: 12),
@@ -197,6 +203,7 @@ class _BackupPageState extends State<BackupPage> {
                 obscureText: true,
                 autocorrect: false,
                 enableSuggestions: false,
+                textInputAction: TextInputAction.done,
                 decoration: const InputDecoration(labelText: '密码或应用专用密码'),
               ),
               const SizedBox(height: 10),
@@ -258,6 +265,7 @@ class _BackupPageState extends State<BackupPage> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
