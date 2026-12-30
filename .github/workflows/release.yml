@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（不含 v 前缀，例如 0.0.1）'
+        description: '版本号（不含 v 前缀，例如 0.0.2）'
         required: true
-        default: '0.0.1'
+        default: '0.0.2'
       build_number:
-        description: '构建号（整数，例如 1）'
+        description: '构建号（整数，例如 2）'
         required: false
-        default: '1'
+        default: '2'
 
 permissions:
   contents: write
@@ -62,14 +62,17 @@ jobs:
         id: meta
         shell: pwsh
         run: |
+          $pubspecBuild = ""
+          $match = Select-String -Path pubspec.yaml -Pattern '^\s*version:\s*[^+\s]+\+(\d+)' | Select-Object -First 1
+          if ($match) { $pubspecBuild = $match.Matches[0].Groups[1].Value }
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
             $ver = "${{ inputs.version }}".TrimStart('v')
             $build = "${{ inputs.build_number }}"
           } else {
             $ver = "${{ github.ref_name }}".TrimStart('v')
-            $build = "1"
+            $build = $pubspecBuild
           }
-          if ([string]::IsNullOrWhiteSpace($build)) { $build = "1" }
+          if ([string]::IsNullOrWhiteSpace($build)) { $build = if ($pubspecBuild) { $pubspecBuild } else { "1" } }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "build_number=$build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -122,6 +125,7 @@ jobs:
         id: meta
         shell: bash
         run: |
+          PUBSPEC_BUILD=$(sed -nE 's/^[[:space:]]*version:[[:space:]]*[^+[:space:]]+\+([0-9]+).*/\1/p' pubspec.yaml | head -n 1)
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VER="${{ inputs.version }}"
             VER="${VER#v}"
@@ -129,9 +133,9 @@ jobs:
           else
             VER="${{ github.ref_name }}"
             VER="${VER#v}"
-            BUILD="1"
+            BUILD="$PUBSPEC_BUILD"
           fi
-          BUILD="${BUILD:-1}"
+          BUILD="${BUILD:-${PUBSPEC_BUILD:-1}}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=v$VER" >> "$GITHUB_OUTPUT"
           echo "build_number=$BUILD" >> "$GITHUB_OUTPUT"
