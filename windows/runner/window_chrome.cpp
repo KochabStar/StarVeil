@@ -68,6 +68,26 @@ class WindowChrome {
     SetWindowSubclass(content_, ChildProc, 1, 0);
     channel_.SetMethodCallHandler([window](const auto& call, auto reply) {
       const auto& method = call.method_name();
+      if (method == "setKeepScreenOn") {
+        const auto* enabled = std::get_if<bool>(call.arguments());
+        SetThreadExecutionState(
+            enabled && *enabled ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                                : ES_CONTINUOUS);
+        return reply->Success(EncodableValue(true));
+      }
+      if (method == "getBatteryStatus") {
+        SYSTEM_POWER_STATUS power{};
+        const bool present = GetSystemPowerStatus(&power) &&
+                             power.BatteryFlag != 128 && power.BatteryFlag != 255 &&
+                             power.BatteryLifePercent != 255;
+        const int level = present ? power.BatteryLifePercent : 0;
+        const bool charging = present && (power.BatteryFlag & 8) != 0;
+        return reply->Success(EncodableValue(flutter::EncodableMap{
+            {EncodableValue("hasBattery"), EncodableValue(present)},
+            {EncodableValue("level"), EncodableValue(level)},
+            {EncodableValue("charging"), EncodableValue(charging)},
+        }));
+      }
       if (method == "isMaximized")
         return reply->Success(EncodableValue(IsZoomed(window) != FALSE));
       if (method == "isAlwaysOnTop") {
@@ -146,6 +166,7 @@ class WindowChrome {
   }
 
   ~WindowChrome() {
+    SetThreadExecutionState(ES_CONTINUOUS);
     RemoveWindowSubclass(content_, ChildProc, 1);
     channel_.SetMethodCallHandler(nullptr);
   }

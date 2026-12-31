@@ -18,7 +18,7 @@ import 'window_frame.dart';
 enum SettingsSection {
   player('播放设置', '解码、超分辨率与播放行为', Icons.display_settings_rounded),
   comments('弹幕设置', '显示效果与屏蔽词', Icons.subtitles_rounded),
-  controls('操作设置', '快进时长与播放快捷键', Icons.keyboard_rounded),
+  controls('操作设置', '触控手势、快进时长与播放快捷键', Icons.keyboard_rounded),
   sources('规则管理', '导入、编辑和检测影视与番剧来源', Icons.extension_rounded),
   downloads('下载设置', '离线任务与弹幕缓存', Icons.downloading_rounded),
   display('外观设置', '主题、启动页面与海报大小', Icons.palette_rounded),
@@ -242,6 +242,20 @@ class _SettingsPageState extends State<SettingsPage> {
         ]),
         _Group('播放行为', [
           SwitchListTile(
+            secondary: const Icon(Icons.headphones_rounded),
+            title: const Text('后台听音'),
+            subtitle: const Text('切到后台后继续播放声音'),
+            value: lib.backgroundAudio,
+            onChanged: lib.setBackgroundAudio,
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.headset_off_rounded),
+            title: const Text('耳机断开自动暂停'),
+            subtitle: const Text('Android 拔出耳机或断开蓝牙音频时暂停播放'),
+            value: lib.pauseOnHeadphoneDisconnect,
+            onChanged: lib.setPauseOnHeadphoneDisconnect,
+          ),
+          SwitchListTile(
             secondary: const Icon(Icons.playlist_play_rounded),
             title: const Text('自动连播'),
             subtitle: const Text('播完后播放同组下一集'),
@@ -312,7 +326,7 @@ class _SettingsPageState extends State<SettingsPage> {
         const _Note('在播放器的「弹幕设置」中为当前集添加来源或调整时间偏移。'),
       ],
       SettingsSection.controls => [
-        _Group('方向键快进与快退', [
+        _Group('方向键与双击快进、快退', [
           RadioGroup<int>(
             groupValue: lib.seekSeconds,
             onChanged: (v) {
@@ -326,28 +340,89 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ]),
-        if (defaultTargetPlatform == TargetPlatform.android)
-          const _Group('触控手势说明', [
-            ListTile(title: Text('左右滑动画面'), trailing: Text('快进 / 快退')),
-            ListTile(title: Text('左侧上下滑动'), trailing: Text('调节屏幕亮度')),
-            ListTile(title: Text('右侧上下滑动'), trailing: Text('调节播放音量')),
-            ListTile(title: Text('长按画面'), trailing: Text('2× / 3× 临时倍速')),
-            ListTile(title: Text('双击画面'), trailing: Text('切换全屏')),
-          ])
-        else
+        _Group('播放手势', [
+          ListTile(
+            title: const Text('长按倍速'),
+            subtitle: const Text('当前倍速达到所选档位时，长按使用 3.0×'),
+            trailing: DropdownButton<double>(
+              value: lib.longPressRate,
+              items: [
+                for (final rate in longPressRates)
+                  DropdownMenuItem(
+                    value: rate,
+                    child: Text(formatPlaybackRate(rate)),
+                  ),
+              ],
+              onChanged: (rate) {
+                if (rate != null) lib.setLongPressRate(rate);
+              },
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('长按与切档振动反馈'),
+            value: lib.longPressHaptic,
+            onChanged: lib.setLongPressHaptic,
+          ),
+          RadioGroup<DoubleTapMode>(
+            groupValue: lib.doubleTapMode,
+            onChanged: (mode) {
+              if (mode != null) lib.setDoubleTapMode(mode);
+            },
+            child: const Column(
+              children: [
+                RadioListTile(
+                  value: DoubleTapMode.playPauseAndSeek,
+                  title: Text('分区双击'),
+                  subtitle: Text('左侧快退 · 中间播放或暂停 · 右侧快进'),
+                ),
+                RadioListTile(
+                  value: DoubleTapMode.fullscreen,
+                  title: Text('双击切换全屏'),
+                ),
+              ],
+            ),
+          ),
+        ]),
+        if (lib.private) const _Note('无痕观看期间，播放手势的更改仅在本次运行中生效。'),
+        const _Group('触控手势说明', [
+          ListTile(title: Text('左右滑动画面'), subtitle: Text('拖动进度，上滑取消，滑回继续')),
+          ListTile(title: Text('左侧上下滑动'), trailing: Text('调节屏幕亮度')),
+          ListTile(title: Text('右侧上下滑动'), trailing: Text('调节播放音量')),
+          ListTile(
+            title: Text('长按画面临时倍速'),
+            subtitle: Text('左右滑切档，下滑锁定，点击顶部倍速提示恢复'),
+          ),
+          ListTile(title: Text('双指捏合或拖动'), subtitle: Text('缩放或平移，点击「还原画面」复位')),
+          ListTile(
+            title: Text('分区双击时连续快进或快退'),
+            subtitle: Text('1 秒内同向连击累加跳转时长'),
+          ),
+          ListTile(title: Text('单击弹幕'), trailing: Text('复制 / 屏蔽')),
+        ]),
+        if (defaultTargetPlatform != TargetPlatform.android)
           const _Group('播放快捷键', [
             ListTile(title: Text('播放或暂停'), trailing: Text('空格')),
-            ListTile(title: Text('快进 / 快退'), trailing: Text('← / →')),
+            ListTile(title: Text('快退 / 快进'), trailing: Text('← / →')),
+            ListTile(title: Text('临时倍速'), trailing: Text('长按 →')),
             ListTile(title: Text('调节音量'), trailing: Text('↑ / ↓')),
             ListTile(title: Text('静音 / 取消静音'), trailing: Text('M')),
             ListTile(title: Text('减慢 / 加快倍速'), trailing: Text('[ / ]')),
-            ListTile(title: Text('恢复 1.0× 倍速'), trailing: Text('\\ / Backspace')),
+            ListTile(
+              title: Text('恢复 1.0× 倍速'),
+              trailing: Text('\\ / Backspace'),
+            ),
             ListTile(title: Text('上一集 / 下一集'), trailing: Text('P / N')),
             ListTile(title: Text('切换画面比例'), trailing: Text('C')),
+            ListTile(title: Text('顺时针旋转 90°'), trailing: Text('R')),
+            ListTile(title: Text('水平镜像'), trailing: Text('H')),
+            ListTile(title: Text('上一帧 / 下一帧'), trailing: Text(', / .')),
+            ListTile(title: Text('设置循环起点 / 终点'), trailing: Text('A / B')),
+            ListTile(title: Text('清除 A-B 循环'), trailing: Text('X')),
             ListTile(title: Text('锁定 / 解锁屏幕'), trailing: Text('L')),
             ListTile(title: Text('视频截图'), trailing: Text('S')),
             ListTile(title: Text('切换全屏'), trailing: Text('F / F11')),
             ListTile(title: Text('显示或隐藏弹幕'), trailing: Text('D')),
+            ListTile(title: Text('显示或隐藏极客统计'), trailing: Text('Tab')),
           ]),
       ],
       SettingsSection.sources => [
@@ -584,7 +659,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             title: const Text('StarVeil'),
             subtitle: const Text(
-              '${String.fromEnvironment('APP_VERSION', defaultValue: '0.0.2+2')} · 影视与番剧播放器',
+              '${String.fromEnvironment('APP_VERSION', defaultValue: '0.0.3+3')} · 影视与番剧播放器',
             ),
           ),
           _Link(
@@ -596,7 +671,7 @@ class _SettingsPageState extends State<SettingsPage> {
               applicationName: 'StarVeil',
               applicationVersion: const String.fromEnvironment(
                 'APP_VERSION',
-                defaultValue: '0.0.2+2',
+                defaultValue: '0.0.3+3',
               ),
             ),
           ),
@@ -621,10 +696,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> pickCustomPlaceholder() async {
     final file = await openFile(
       acceptedTypeGroups: const [
-        XTypeGroup(
-          label: '图片文件',
-          extensions: ['png', 'jpg', 'jpeg', 'webp'],
-        ),
+        XTypeGroup(label: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp']),
       ],
     );
     if (!mounted || file == null || file.path.isEmpty) return;
@@ -637,7 +709,10 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('恢复默认播放设置？'),
-        content: const Text('恢复自动硬件解码，关闭超分、跳过片头片尾、连播和预加载。保留单季设置、无痕状态与观看记录。'),
+        content: const Text(
+          '恢复自动硬件解码和耳机断开自动暂停，关闭后台听音、超分、跳过片头片尾、连播和预加载。'
+          '保留单季设置、无痕状态与观看记录。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c),
@@ -652,6 +727,8 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     if (!mounted || ok != true) return;
     lib.setHardwareDecode(true);
+    lib.setBackgroundAudio(false);
+    lib.setPauseOnHeadphoneDisconnect(true);
     lib.setUpscale(UpscaleMode.off);
     lib.setDefaults(const PlaybackOptions());
   }

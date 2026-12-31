@@ -258,7 +258,7 @@ class Bangumi {
   static const pageSize = 20;
   static const userAgent = String.fromEnvironment(
     'BANGUMI_USER_AGENT',
-    defaultValue: 'app.starveil/StarVeil/0.0.2',
+    defaultValue: 'app.starveil/StarVeil/0.0.3',
   );
   static HttpClient? _sharedClient;
 

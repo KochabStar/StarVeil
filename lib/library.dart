@@ -5,6 +5,7 @@ import 'dart:io';
 import 'downloads.dart';
 import 'enhancement.dart';
 import 'playback_options.dart';
+import 'player_gestures.dart';
 import 'rule_debug.dart';
 
 import 'package:flutter/foundation.dart';
@@ -21,6 +22,8 @@ import 'placeholder_card.dart';
 import 'series_match.dart';
 import 'series_title.dart';
 import 'theme.dart';
+
+export 'player_gestures.dart' show DoubleTapMode, longPressRates;
 
 enum WatchStatus {
   watching('在看'),
@@ -122,6 +125,10 @@ class Library extends ChangeNotifier {
         case 'device':
           if (id == 'upscale') upscale = UpscaleMode.parse(value);
           if (id == 'hardwareDecode') hardwareDecode = value != false;
+          if (id == 'backgroundAudio') backgroundAudio = value == true;
+          if (id == 'pauseOnHeadphoneDisconnect') {
+            pauseOnHeadphoneDisconnect = value != false;
+          }
           if (id == 'cacheComments') cacheComments = value != false;
           if (id == 'dark') dark.value = value != false;
           if (id == 'oledDark') oledDark = value == true;
@@ -147,6 +154,14 @@ class Library extends ChangeNotifier {
               value is int &&
               seekChoices.contains(value)) {
             seekSeconds = value;
+          }
+          if (id == 'longPressRate' && value is num && longPressRates.contains(value)) {
+            longPressRate = value.toDouble();
+          }
+          if (id == 'longPressHaptic' && value is bool) longPressHaptic = value;
+          if (id == 'doubleTapMode') {
+            doubleTapMode = DoubleTapMode.values.where((mode) => mode.name == value).firstOrNull ??
+                DoubleTapMode.playPauseAndSeek;
           }
           if (id == 'playback') defaults = PlaybackOptions.fromJson(value);
         case 'playbackOptions':
@@ -242,6 +257,11 @@ class Library extends ChangeNotifier {
 
   static const seekChoices = [5, 10, 15, 30];
   int startTab = 0, seekSeconds = 10;
+  double longPressRate = 2.0;
+  bool longPressHaptic = true;
+  bool backgroundAudio = false;
+  bool pauseOnHeadphoneDisconnect = true;
+  DoubleTapMode doubleTapMode = DoubleTapMode.playPauseAndSeek;
 
   void setStartTab(int tab) {
     _write('device', 'startTab', tab);
@@ -288,8 +308,39 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setLongPressRate(double rate) {
+    if (!longPressRates.contains(rate)) return;
+    if (!private) _write('device', 'longPressRate', rate);
+    longPressRate = rate;
+    notifyListeners();
+  }
+
+  void setLongPressHaptic(bool enabled) {
+    if (!private) _write('device', 'longPressHaptic', enabled);
+    longPressHaptic = enabled;
+    notifyListeners();
+  }
+
+  void setDoubleTapMode(DoubleTapMode mode) {
+    if (!private) _write('device', 'doubleTapMode', mode.name);
+    doubleTapMode = mode;
+    notifyListeners();
+  }
+
   PlaybackOptions defaults = const PlaybackOptions();
   final playbackOptions = <String, PlaybackOptions>{};
+
+  void setBackgroundAudio(bool enabled) {
+    if (!private) _write('device', 'backgroundAudio', enabled);
+    backgroundAudio = enabled;
+    notifyListeners();
+  }
+
+  void setPauseOnHeadphoneDisconnect(bool enabled) {
+    if (!private) _write('device', 'pauseOnHeadphoneDisconnect', enabled);
+    pauseOnHeadphoneDisconnect = enabled;
+    notifyListeners();
+  }
 
   void setUpscale(UpscaleMode mode) {
     _write('device', 'upscale', mode.name);
@@ -304,6 +355,7 @@ class Library extends ChangeNotifier {
   }
 
   void setDefaults(PlaybackOptions options) {
+    if (private) return;
     _write('device', 'playback', options.data);
     defaults = options;
     notifyListeners();
@@ -394,7 +446,7 @@ class Library extends ChangeNotifier {
   void saveCommentStyle(CommentStyle style) {
     if (private) return;
     _write('danmakuStyle', 'default', style.data);
-    commentStyle = style;
+    commentStyle = CommentStyle.fromJson(style.data);
   }
 
   void matchComments(String item, EpisodeMatch? match) {

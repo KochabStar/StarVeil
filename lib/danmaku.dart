@@ -9,7 +9,8 @@ import 'catalog.dart';
 enum CommentMode { scroll, top, bottom }
 
 class TimedComment {
-  const TimedComment(this.ms, this.text, this.mode, this.rgb);
+  const TimedComment(this.ms, this.text, this.mode, this.rgb, {this.mergedText});
+  final String? mergedText;
   final int ms, rgb;
   final String text;
   final CommentMode mode;
@@ -87,6 +88,7 @@ List<TimedComment> parseCommentFile(String raw) {
 }
 
 class CommentStyle {
+  static const areas = [0.25, 0.5, 0.75, 1.0];
   CommentStyle({
     this.enabled = true,
     this.opacity = .9,
@@ -96,6 +98,9 @@ class CommentStyle {
     this.modes = const {...CommentMode.values},
     this.mergeDuplicates = false,
     this.simplifyChinese = false,
+    this.area = 1.0,
+    this.protectSubtitle = false,
+    this.showHeatmap = true,
   });
   bool enabled;
   double opacity, speed;
@@ -104,6 +109,8 @@ class CommentStyle {
   Set<CommentMode> modes;
   bool mergeDuplicates;
   bool simplifyChinese;
+  double area;
+  bool protectSubtitle, showHeatmap;
   Json get data => {
     'enabled': enabled,
     'opacity': opacity,
@@ -113,6 +120,9 @@ class CommentStyle {
     'modes': modes.map((e) => e.name).toList(),
     'mergeDuplicates': mergeDuplicates,
     'simplifyChinese': simplifyChinese,
+    if (area != 1) 'area': area,
+    if (protectSubtitle) 'protectSubtitle': true,
+    if (!showHeatmap) 'showHeatmap': false,
   };
   factory CommentStyle.fromJson(Json v) => CommentStyle(
     enabled: v['enabled'] ?? true,
@@ -127,7 +137,29 @@ class CommentStyle {
         .toSet(),
     mergeDuplicates: v['mergeDuplicates'] == true,
     simplifyChinese: v['simplifyChinese'] == true,
+    area: switch (v['area']) {
+      num a when a >= .25 && a <= 1 => a.toDouble(),
+      _ => 1,
+    },
+    protectSubtitle: v['protectSubtitle'] == true,
+    showHeatmap: v['showHeatmap'] != false,
   );
+
+  bool block(TimedComment comment) {
+    final text = comment.mergedText ?? comment.text;
+    // 避免弹幕中的分隔符、斜杠被当作多条规则或任意正则。
+    final literal = RegExp.escape(text)
+        .replaceAll(',', r'\x2c')
+        .replaceAll('，', r'\uff0c');
+    final rule = text.contains(RegExp('[,，]')) || text.startsWith('/')
+        ? '/^$literal\$/'
+        : text;
+    final updated = blocked.isEmpty ? rule : '$blocked\n$rule';
+    if (updated.length > 512) return false;
+    blocked = updated;
+    return true;
+  }
+
   List<TimedComment> filter(Iterable<TimedComment> comments) {
     final rawRules = blocked
         .split(RegExp('[,，\n]'))
@@ -178,7 +210,13 @@ class CommentStyle {
     for (var i = 0; i < out.length; i++) {
       if (counts[i] > 1) {
         final c = out[i];
-        out[i] = TimedComment(c.ms, '${c.text} ×${counts[i]}', c.mode, c.rgb);
+        out[i] = TimedComment(
+          c.ms,
+          '${c.text} ×${counts[i]}',
+          c.mode,
+          c.rgb,
+          mergedText: c.text,
+        );
       }
     }
     return out;

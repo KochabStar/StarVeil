@@ -1,11 +1,22 @@
 package app.starveil.starveil
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
+import android.util.Rational
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -25,6 +36,32 @@ class MainActivity : FlutterActivity() {
     private var site: SitePlayer? = null
     private var siteChannel: MethodChannel? = null
     private var systemChannel: MethodChannel? = null
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusRequested = false
+    private var noisyRegistered = false
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                sendEvent("onAudioInterruption", "noisy")
+            }
+        }
+    }
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (!focusRequested) return@OnAudioFocusChangeListener
+        val event = when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> "loss"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "lossTransient"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "duck"
+            AudioManager.AUDIOFOCUS_GAIN -> "gain"
+            else -> return@OnAudioFocusChangeListener
+        }
+        sendEvent("onAudioInterruption", event)
+    }
+
+    private fun sendEvent(method: String, value: Any) {
+        runOnUiThread { systemChannel?.invokeMethod(method, value) }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -37,10 +74,107 @@ class MainActivity : FlutterActivity() {
         siteChannel?.setMethodCallHandler(site)
         systemChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.starveil/system")
         systemChannel?.setMethodCallHandler(::handleSystemCall)
+        if (!noisyRegistered) {
+            ContextCompat.registerReceiver(
+                this, noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyRegistered = true
+        }
+    }
+
+    private fun enterPip(call: MethodCall): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) return false
+        val width = call.argument<Int>("width") ?: 0
+        val height = call.argument<Int>("height") ?: 0
+        val ratio = when {
+            width <= 0 || height <= 0 -> Rational(16, 9)
+            width * 100L > height * 239L -> Rational(239, 100)
+            height * 100L > width * 239L -> Rational(100, 239)
+            else -> Rational(width, height)
+        }
+        return runCatching {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
+        }.getOrDefault(false)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean, newConfig: Configuration?,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        sendEvent("onPipChanged", isInPictureInPictureMode)
+    }
+
+    private fun batteryStatus(): Map<String, Any> {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 0) ?: 0
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val present = intent?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) == true &&
+            scale > 0 && level in 0..scale
+        return mapOf(
+            "hasBattery" to present,
+            "level" to if (present) (level * 100L / scale).toInt() else 0,
+            "charging" to (present && (status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL)),
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestFocus(): Boolean {
+        if (focusRequested) return true
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build(),
+                )
+                // 让播放器接收降音事件，避免系统与播放器重复降音。
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+            focusRequest = request
+            audioManager.requestAudioFocus(request)
+        } else {
+            audioManager.requestAudioFocus(
+                focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN,
+            )
+        }
+        focusRequested = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (!focusRequested) focusRequest = null
+        return focusRequested
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonFocus() {
+        if (!focusRequested) return
+        focusRequested = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        } else {
+            audioManager.abandonAudioFocus(focusListener)
+        }
     }
 
     private fun handleSystemCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "enterPictureInPicture" -> result.success(enterPip(call))
+            "getBatteryStatus" -> result.success(batteryStatus())
+            "setKeepScreenOn" -> runOnUiThread {
+                val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
+                result.success(true)
+            }
+            "requestAudioFocus" -> result.success(requestFocus())
+            "abandonAudioFocus" -> {
+                abandonFocus()
+                result.success(true)
+            }
             "openExternalPlayer" -> {
                 val rawUrl = call.argument<String>("url")?.trim().orEmpty()
                 if (rawUrl.isEmpty()) {
@@ -163,9 +297,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+    private fun releaseSystem() {
         systemChannel?.setMethodCallHandler(null)
         systemChannel = null
+        if (noisyRegistered) {
+            unregisterReceiver(noisyReceiver)
+            noisyRegistered = false
+        }
+        abandonFocus()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onDestroy() {
+        releaseSystem()
+        super.onDestroy()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        releaseSystem()
         siteChannel?.setMethodCallHandler(null)
         siteChannel = null
         site?.close()

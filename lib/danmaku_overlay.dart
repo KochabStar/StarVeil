@@ -21,7 +21,9 @@ class CommentSchedule {
     int capacity,
     CommentStyle style,
   ) {
-    final free = List.filled(capacity, 0);
+    if (capacity <= 0) return;
+    final rows = max(1, (capacity * style.area.clamp(.25, 1)).floor());
+    final free = List.filled(rows, 0);
     for (final c in style.filter(comments)) {
       if (free.where((v) => v > c.ms).length >= style.rows) continue;
       final i = c.mode == CommentMode.bottom
@@ -53,6 +55,22 @@ class CommentSchedule {
   }
 }
 
+int commentCapacity(double height, CommentStyle style) {
+  final reserved = style.protectSubtitle ? max(48.0, height * .16) : 0.0;
+  return ((height - reserved - 12) / 30).floor().clamp(0, 48);
+}
+
+class DanmakuOverlayController {
+  final _bounds = <TimedComment, Rect>{};
+
+  TimedComment? hitTestComment(Offset point) {
+    for (final entry in _bounds.entries) {
+      if (entry.value.contains(point)) return entry.key;
+    }
+    return null;
+  }
+}
+
 class DanmakuOverlay extends StatefulWidget {
   const DanmakuOverlay({
     super.key,
@@ -61,7 +79,9 @@ class DanmakuOverlay extends StatefulWidget {
     required this.time,
     required this.playing,
     required this.rate,
+    this.controller,
   });
+  final DanmakuOverlayController? controller;
   final List<TimedComment> comments;
   final CommentStyle style;
   final int time;
@@ -94,6 +114,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   @override
   void didUpdateWidget(DanmakuOverlay old) {
     super.didUpdateWidget(old);
+    if (old.controller != widget.controller) old.controller?._bounds.clear();
     if (old.comments != widget.comments || old.style != widget.style) {
       schedule = null;
     }
@@ -119,6 +140,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
   @override
   void dispose() {
+    widget.controller?._bounds.clear();
     for (final entry in painters.values) {
       entry.painter.dispose();
     }
@@ -132,7 +154,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     child: RepaintBoundary(
       child: LayoutBuilder(
         builder: (_, box) {
-          final rows = ((box.maxHeight - 12) / 30).floor().clamp(1, 48);
+          final rows = commentCapacity(box.maxHeight, widget.style);
           if (capacity != rows || schedule == null) {
             capacity = rows;
             schedule = CommentSchedule(widget.comments, rows, widget.style);
@@ -143,6 +165,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
               frame,
               widget.style.opacity,
               painters,
+              widget.controller,
             ),
           );
         },
@@ -152,8 +175,14 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 }
 
 class _FramePainter extends CustomPainter {
-  _FramePainter(this.schedule, this.frame, this.opacity, this.painters)
-    : super(repaint: frame);
+  _FramePainter(
+    this.schedule,
+    this.frame,
+    this.opacity,
+    this.painters,
+    this.controller,
+  ) : super(repaint: frame);
+  final DanmakuOverlayController? controller;
   final CommentSchedule schedule;
   final ValueNotifier<int> frame;
   final double opacity;
@@ -162,6 +191,7 @@ class _FramePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
+    controller?._bounds.clear();
     final active = schedule.at(frame.value).toList();
     final activeSet = {for (final e in active) e.comment};
     painters.removeWhere((comment, cached) {
@@ -208,12 +238,19 @@ class _FramePainter extends CustomPainter {
           ? size.width -
                 entry.progress(frame.value) * (size.width + painter.width)
           : (size.width - painter.width) / 2;
-      painter.paint(canvas, Offset(x, 6.0 + entry.row * 30));
+      final origin = Offset(x, 6.0 + entry.row * 30);
+      painter.paint(canvas, origin);
+      controller?._bounds[c] = (origin & painter.size).intersect(
+        Offset.zero & size,
+      );
     }
     canvas.restore();
   }
 
   @override
   bool shouldRepaint(_FramePainter old) =>
-      old.schedule != schedule || old.opacity != opacity || old.frame != frame;
+      old.controller != controller ||
+      old.schedule != schedule ||
+      old.opacity != opacity ||
+      old.frame != frame;
 }

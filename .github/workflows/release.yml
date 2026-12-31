@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（不含 v 前缀，例如 0.0.2）'
+        description: '版本号（不含 v 前缀，例如 0.0.3）'
         required: true
-        default: '0.0.2'
+        default: '0.0.3'
       build_number:
-        description: '构建号（整数，例如 2）'
+        description: '构建号（整数，例如 3）'
         required: false
-        default: '2'
+        default: '3'
 
 permissions:
   contents: write

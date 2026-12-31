@@ -106,6 +106,30 @@ class _CommentStyleEditorState extends State<CommentStyleEditor> {
         (v) => style.rows = v.round(),
       ),
       if (widget.offset != null) widget.offset!,
+      const Text('弹幕显示区域'),
+      Wrap(
+        spacing: 6,
+        children: [
+          for (final area in CommentStyle.areas)
+            ChoiceChip(
+              label: Text('${(area * 100).round()}%'),
+              selected: style.area == area,
+              onSelected: (_) => setState(() => style.area = area),
+            ),
+        ],
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('底部防挡字幕'),
+        value: style.protectSubtitle,
+        onChanged: (v) => setState(() => style.protectSubtitle = v),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('进度条高能曲线'),
+        value: style.showHeatmap,
+        onChanged: (v) => setState(() => style.showHeatmap = v),
+      ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('合并重复刷屏弹幕'),
